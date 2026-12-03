@@ -67,6 +67,7 @@ def plan_view(
 
 
 _NO_SPLIT = "\x00"
+_SET_UNION_TYPE = {DType.FLOAT16: "float64", DType.LARGE_STRING: "string"}
 
 
 def _as_lists(values: Series) -> Series:
@@ -78,6 +79,11 @@ def _as_lists(values: Series) -> Series:
         return values
     if values.dtype.is_text and not values.str.contains(_NO_SPLIT, regex=False).any():
         return values.str.split(_NO_SPLIT)
+    if values.null_count == len(values):
+        return Series([[]] * len(values))
+    # A dftracer-utils gap: set_union takes no list of float16 or large_string.
+    if values.dtype in _SET_UNION_TYPE:
+        values = values.cast(_SET_UNION_TYPE[values.dtype])
     lists = nan_as_null(values).cast(f"list<{values.dtype.name.lower()}>")
     if not lists.null_count:
         return lists

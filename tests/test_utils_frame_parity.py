@@ -33,7 +33,7 @@ from dftracer.analyzer.frames.flat_metrics import _total, process_flat_metrics, 
 from dftracer.analyzer.frames.main_view import condition_masks, group_main_view, reconcile
 from dftracer.analyzer.frames.view import aggregate_view
 from dftracer.analyzer.utils.expr_utils import extract_numerator_and_denominators
-from dftracer.utils import DataFrame, DType, Series
+from dftracer.utils import DataFrame, DType, Series, col
 from dftracer.utils.dask import DaskFrame
 
 from . import test_hybrid_profiles as hybrid
@@ -517,6 +517,25 @@ def test_set_cells_as_lists_add_no_value_for_a_missing_one():
     assert _as_lists(Series(["a\x00b", None], dtype="string")).to_list() == [["a\x00b"], []]
     for dtype in ("int64", "float64"):
         assert _as_lists(Series([], dtype=dtype)).to_list() == []
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (pa.array([1.0, None, 2.0], pa.float16()), [[1.0], [2.0]]),
+        (pa.array(["a\x00b", None, "c"], pa.large_string()), [["a\x00b"], ["c"]]),
+        (pa.array([None, None, None], pa.decimal128(10, 2)), [[], []]),
+    ],
+    ids=["float16", "large_string_with_nul", "all_null_decimal"],
+)
+def test_set_cells_of_a_narrow_or_wide_type_take_a_set_union(values, expected):
+    """A view takes the set union of these columns, as the pandas path does."""
+    from dftracer.analyzer.frames.view import _as_lists
+
+    frame = DataFrame.from_arrow(pa.table({"k": [1, 1, 2], "x": values}))
+    lists = DataFrame({"k": frame["k"], "v": _as_lists(frame["x"])})
+    got = lists.group_by(["k"]).agg(col("v").set_union(typed=True).alias("u"))
+    assert got["u"].to_list() == expected
 
 
 @pytest.mark.smoke
