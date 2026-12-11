@@ -43,13 +43,13 @@ def evaluate(frame: DataFrame, expr: str, names: Mapping[str, Any] | None = None
     """
     names = dict(names or {})
     target, body = _parse(expr)
-    if "@" not in expr and not names and not _native_differs(body, frame):
+    if "@" not in expr and not names:
         try:
             return frame.eval(expr)
         except (DFTUtilsTranspileError, ValueError):
             pass
-    # A dftracer-utils gap: the native eval answers `in`, `.isin` and `==`/`!=` on text or across
-    # types unlike the pandas path (nullable dtypes), so those and `@name` are evaluated in Python.
+    # A dftracer-utils gap: the native eval calls its own `max` and `min` over a local function of that
+    # name, refuses `max` of one column and a condition on constants only, so `@name` and `names` run in Python.
     value = _Evaluator(frame, names).run(body)
     if target is None:
         return value
@@ -97,37 +97,6 @@ def _parse(expr: str) -> tuple[str | None, ast.expr]:
     if len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr):
         return None, tree.body[0].value
     raise ValueError(f"not a pandas eval expression: {expr!r}")
-
-
-def _native_differs(tree: ast.expr, frame: DataFrame) -> bool:
-    """Whether `tree` has a form the native eval answers unlike pandas: `==`/`!=` with a string or on
-    text, `in`, or `.isin` (a None in the list matches a missing text value)."""
-    columns = set(frame.columns)
-    levels = set(frame.index_names())
-
-    def reads_text(node: ast.AST) -> bool:
-        for name in ast.walk(node):
-            if isinstance(name, ast.Name) and name.id in columns and frame[name.id].dtype.is_text:
-                return True
-            if isinstance(name, ast.Name) and name.id in levels and frame.get_level_values(name.id).dtype.is_text:
-                return True
-        return False
-
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "isin":
-            return True
-        if not isinstance(n, ast.Compare):
-            continue
-        if any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops):
-            return True
-        if not any(isinstance(op, (ast.Eq, ast.NotEq)) for op in n.ops):
-            continue
-        operands = [n.left, *n.comparators]
-        if any(isinstance(c, ast.Constant) and isinstance(c.value, str) for c in operands):
-            return True
-        if any(reads_text(c) for c in operands):
-            return True
-    return False
 
 
 def _object_compare(op: ast.cmpop, left: Any, right: Any) -> Series | None:
