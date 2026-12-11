@@ -32,7 +32,7 @@ dependencies = [
     "rich~=14.1.0",
     "strenum>=0.4",
     "structlog>=25",
-    "dftracer-utils==0.0.14.post35.dev0",
+    "dftracer-utils==0.0.14.post111.dev0",
     "dask[bag,distributed]>=2025.1.0,<2027.0.0",
 ]
 

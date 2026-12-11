@@ -17,55 +17,13 @@ from ..metrics import _find_metric_pairs
 from ..utils.expr_utils import extract_numerator_and_denominators
 from .expr import evaluate
 
-_PAIRWISE_BLOCK = 8
-_PAIRWISE_LEAF = 128
-
-
-def _pairwise(values: list[float], lo: int, n: int) -> float:
-    """NumPy's pairwise sum of `values[lo:lo + n]`.
-
-    Adapted from `pairwise_sum` in numpy/_core/src/umath/loops_utils.h.src
-    (https://github.com/numpy/numpy, BSD-3-Clause).
-    """
-    if n < _PAIRWISE_BLOCK:
-        total = 0.0
-        for i in range(lo, lo + n):
-            total += values[i]
-        return total
-    if n <= _PAIRWISE_LEAF:
-        r = values[lo : lo + _PAIRWISE_BLOCK]
-        end = lo + n - n % _PAIRWISE_BLOCK
-        for i in range(lo + _PAIRWISE_BLOCK, end, _PAIRWISE_BLOCK):
-            for j in range(_PAIRWISE_BLOCK):
-                r[j] += values[i + j]
-        total = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]))
-        for i in range(end, lo + n):
-            total += values[i]
-        return total
-    half = n // 2
-    half -= half % _PAIRWISE_BLOCK
-    return _pairwise(values, lo, half) + _pairwise(values, lo + half, n - half)
-
 
 def _total(series: Series) -> float:
-    """`Series.sum()` as pandas adds it: `np.sum(a, where=~np.isnan(a))`, a missing value as NaN.
+    """The sum as pandas adds it, `np.sum(a, where=~np.isnan(a))`: a NaN counts as missing.
 
-    The order of the additions decides the last digits of every fraction and the
-    ties of the percentile ranks, so the library sum is not used. NumPy adds each
-    run of values between two skipped ones as one pairwise sum.
+    The order of the additions decides the last digits of every fraction and the ties of the percentile ranks.
     """
-    # A dftracer-utils gap: the library sum counts a missing value as 0, which is not the masked order.
-    values = series.cast("float64").to_list()
-    total = 0.0
-    start = 0
-    for i, v in enumerate(values):
-        if v is None or v != v:  # noqa: PLR0124
-            if i > start:
-                total += _pairwise(values, start, i - start)
-            start = i + 1
-    if len(values) > start:
-        total += _pairwise(values, start, len(values) - start)
-    return total
+    return series.cast("float64").fill_nan(None).sum()
 
 
 def _missing(like: Series) -> Series:
