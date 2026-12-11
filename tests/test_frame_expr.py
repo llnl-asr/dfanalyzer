@@ -284,6 +284,14 @@ def test_a_chained_comparison_uses_the_exact_operand() -> None:
     _same(evaluate(DataFrame.from_pandas(expected), expr), expected.eval(expr, engine="python"), strict=True)
 
 
+@pytest.mark.parametrize(
+    "expr", ['x in "a"', 's in "ab"', 's not in "ab"', 's.str.upper() in "AB"', 's.str.upper() not in "AB"']
+)
+def test_in_a_string_matches_pandas(expr) -> None:
+    frame, expected = _mixed_frames()
+    _same(evaluate(frame, expr), expected.eval(expr, engine="python"), strict=True)
+
+
 def test_isin_with_a_string_raises_like_pandas() -> None:
     frame, expected = _mixed_frames()
     with pytest.raises(TypeError):
