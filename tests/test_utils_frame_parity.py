@@ -31,7 +31,7 @@ from dftracer.analyzer.config import (
 from dftracer.analyzer.constants import VIEW_TYPES
 from dftracer.analyzer.frames.flat_metrics import _total, process_flat_metrics, set_additional_metrics
 from dftracer.analyzer.frames.main_view import condition_masks, group_main_view, reconcile
-from dftracer.analyzer.frames.view import aggregate_view
+from dftracer.analyzer.frames.view import _derive_call_stats, aggregate_view
 from dftracer.analyzer.utils.expr_utils import extract_numerator_and_denominators
 from dftracer.utils import DataFrame, DType, Series, col
 from dftracer.utils.dask import DaskFrame
@@ -59,6 +59,8 @@ FLAT_VIEWS = 2
 # Relative tolerance of every numeric comparison. Library group-by sums add in a
 # different order than pandas, so the last bits can differ.
 RTOL = 1e-12
+# The per-call variance bound, in float64 eps of the mean of squares (see `_assert_call_std_close`).
+_CALL_VAR_EPS = 4
 
 
 def coerce_arrow_numerics_to_pandas_native(df: pd.DataFrame) -> pd.DataFrame:
@@ -153,9 +155,62 @@ def assert_frames_match(got, expected: pd.DataFrame, rtol: float = RTOL) -> None
         elif pd.api.types.is_numeric_dtype(e.dtype):
             gv = g.to_numpy(dtype="float64", na_value=np.nan)[present]
             ev = e.to_numpy(dtype="float64", na_value=np.nan)[present]
-            np.testing.assert_allclose(gv, ev, rtol=rtol, atol=0, err_msg=name)
+            mean = f"{name.removesuffix('_std')}_mean"
+            if name.endswith("_call_std") and mean in expected.columns:
+                means = [m[mean].to_numpy(dtype="float64", na_value=np.nan)[present] for m in (got, expected)]
+                _assert_call_std_close(gv, ev, *means, rtol, name)
+            else:
+                np.testing.assert_allclose(gv, ev, rtol=rtol, atol=0, err_msg=name)
         else:
             assert (g.to_numpy()[present] == e.to_numpy()[present]).all(), name
+
+
+def _assert_call_std_close(got, expected, got_mean, expected_mean, rtol: float, name: str) -> None:
+    """`sqrt(sq_sum / n - mean**2)`: the variance within `_CALL_VAR_EPS` float64 eps of the mean of squares.
+
+    The subtraction cancels the digits that `mean**2` shares with `sq_sum / n`, so the order of the group
+    sums moves a small std far more than `rtol` (up to 1e-4 on the parity data), and both sides are that far
+    from the exact value. The parity data needs at most 2.6 eps. The allowed relative error of the variance is
+    about `_CALL_VAR_EPS * eps * (mean / std)**2`, so above mean / std of about 3e7 the check cannot tell
+    a std from 0; the formula itself cannot either. An expected std of 0 (one call) must be 0.
+    """
+    assert (got >= 0).all(), f"{name}: negative std"
+    finite = np.isfinite(expected) & np.isfinite(expected_mean) & np.isfinite(got_mean) & np.isfinite(got)
+    np.testing.assert_allclose(got[~finite], expected[~finite], rtol=rtol, atol=0, err_msg=name)
+    g, e = got[finite], expected[finite]
+    np.testing.assert_array_equal(g[e == 0], 0.0, err_msg=f"{name}: std of one call")
+    scale = got_mean[finite] ** 2 + expected_mean[finite] ** 2 + g**2 + e**2
+    diff = np.abs(g**2 - e**2)
+    error = np.divide(diff, np.finfo(np.float64).eps * scale, out=np.where(diff > 0, np.inf, 0.0), where=scale > 0)
+    assert (error <= _CALL_VAR_EPS).all(), (
+        f"{name}: variance {error.max():.2f} eps of the mean of squares, over {_CALL_VAR_EPS}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("got", "expected", "mean"),
+    [(0.0, 1.0, 1e6), (0.0, 1.0, 2e7), (math.inf, 1.0, 1e6), (1e-3, 0.0, 5.0), (1.01, 1.0, 1.0)],
+    ids=["lost_spread", "lost_spread_at_a_larger_mean", "infinite", "spread_of_one_call", "one_percent"],
+)
+def test_the_call_std_check_catches_a_wrong_std(got, expected, mean):
+    """Two calls of mean -+ 1 have a std of 1; the check must not take 0 or inf for it."""
+    args = [np.array([v]) for v in (got, expected, mean, mean)]
+    with pytest.raises(AssertionError):
+        _assert_call_std_close(*args, RTOL, "time_call_std")
+
+
+@pytest.mark.parametrize("mean", [1e6, 2e7])
+def test_the_call_std_check_takes_one_rounding_step_of_the_sum_of_squares(mean):
+    def stats(sq_sum: float) -> tuple[float, float]:
+        frame = DataFrame({"time_sum": Series([2 * mean]), "time_sq_sum": Series([sq_sum]), "count_sum": Series([2])})
+        out = _derive_call_stats(frame)
+        return out["time_call_std"].to_list()[0], out["time_call_mean"].to_list()[0]
+
+    sq_sum = (mean - 1) ** 2 + (mean + 1) ** 2
+    expected, mean_ = stats(sq_sum)
+    got, _ = stats(np.nextafter(sq_sum, math.inf))
+    assert expected == 1.0 and got != expected
+    _assert_call_std_close(*[np.array([v]) for v in (got, expected, mean_, mean_)], RTOL, "time_call_std")
 
 
 def _missing_cell(v) -> bool:
