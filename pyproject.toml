@@ -38,11 +38,14 @@ dependencies = [
     "rich~=14.1.0",
     "strenum>=0.4",
     "structlog>=25",
-    "dftracer-utils>=0.0.14",
+    # Pinned: dftracer-utils changes its Python API between releases, and builds
+    # after 0.0.14 no longer export AggregationConfig, which the analyzer imports.
+    "dftracer-utils==0.0.14",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-forked>=1.6", "py>=1.11"]
+# pytest-forked cannot serialize the NodeId report field introduced in pytest 9.2.
+dev = ["pytest>=8.0,<9.2", "pytest-forked>=1.6", "py>=1.11"]
 
 [project.scripts]
 dfanalyzer = "dftracer.analyzer.__main__:main"
