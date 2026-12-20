@@ -740,9 +740,14 @@ class DFTracerAnalyzer(Analyzer):
                 if "epoch" not in self.preset.layer_defs:
                     raise ValueError("Epoch layer definition is missing")
                 epochs = traces.query(self.preset.layer_defs["epoch"]).compute()
-                epochs_with_index = epochs.sort_values(["pid", "time_start"]).reset_index(drop=True)
-                epochs_with_index["epoch"] = epochs_with_index.groupby("pid").cumcount() + 1
-                epoch_boundaries = epochs_with_index[["pid", "time_start", "time_end", "epoch"]]
+                # Processes on different hosts can share a pid, so an epoch
+                # belongs to (host, pid) whenever the host is known.
+                proc_keys = ["host_hash", "pid"] if "host_hash" in epochs.columns else ["pid"]
+                if "host_hash" in proc_keys:
+                    epochs = epochs.assign(host_hash=epochs["host_hash"].astype("string").fillna(""))
+                epochs_with_index = epochs.sort_values([*proc_keys, "time_start"]).reset_index(drop=True)
+                epochs_with_index["epoch"] = epochs_with_index.groupby(proc_keys).cumcount() + 1
+                epoch_boundaries = epochs_with_index[[*proc_keys, "time_start", "time_end", "epoch"]]
                 traces = traces.map_partitions(self._set_epochs, epoch_boundaries=epoch_boundaries)
 
         with log_block("wait"):
@@ -1116,6 +1121,8 @@ class DFTracerAnalyzer(Analyzer):
     @staticmethod
     def _set_epochs(df: pd.DataFrame, epoch_boundaries: pd.DataFrame):
         df["epoch"] = pd.NA
+        by_host = "host_hash" in epoch_boundaries.columns and "host_hash" in df.columns
+        hosts = df["host_hash"].astype("string").fillna("") if by_host else None
 
         # Iterate over each epoch boundary to find matching events
         for _, epoch_boundary in epoch_boundaries.iterrows():
@@ -1123,8 +1130,12 @@ class DFTracerAnalyzer(Analyzer):
             start = epoch_boundary["time_start"]
             end = epoch_boundary["time_end"]
 
-            # Find rows in the partition that match the pid and fall within the time interval
+            # Find rows in the partition of the same process that fall within the time interval
             mask = (df["pid"] == pid) & (df["time_start"] >= start) & (df["time_start"] < end)
+            if by_host and epoch_boundary["host_hash"] != "":
+                # an epoch event without a host matches on pid alone
+                mask &= hosts == epoch_boundary["host_hash"]
+            mask = mask.fillna(False).astype(bool)
 
             # Assign the epoch number to the matching rows
             df.loc[mask, "epoch"] = epoch_boundary["epoch"]

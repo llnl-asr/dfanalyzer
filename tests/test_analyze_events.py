@@ -68,3 +68,34 @@ def test_time_slicing_keeps_remainders_with_integer_granularity():
     out = split_duration_records_vectorized(df, time_granularity=5, time_resolution=1e6)
     assert out["time"].tolist() == [0.5, 5.0, 2.0]
     assert np.isclose(out["size"].sum(), 30.0)
+
+
+def test_epochs_keyed_by_host_and_pid():
+    # two hosts whose processes share pid 1: each has ONE epoch, not epochs 1 and 2
+    rows = []
+    for h, hh in (("h0", "10"), ("h1", "11")):
+        host = dict(host_name=h, host_hash=hh)
+        rows += [
+            dict(name="DLIOBenchmark._train", cat="dlio_benchmark", pid=1, tid=1, ts=0 * S, dur=10 * S, **host),
+            dict(name="read", cat="POSIX", pid=1, tid=1, ts=1 * S, dur=1 * S, ret=4096, file_name="/x/data/f1", **host),
+        ]
+    an = DFTracerAnalyzer(AnalyzerPresetConfigDLIO(), checkpoint=False, time_granularity=5, time_sliced=True,
+                          assign_epochs=True)
+    res = an.analyze_events(DFTracerAnalyzer.events_from_records(pd.DataFrame(rows)),
+                            view_types=["epoch", "proc_name", "time_range"])
+    flat = res.flat_views[("epoch",)]
+    assert list(flat.index) == [1]
+    assert flat.loc[1, "posix_read_size_sum"] == 8192
+
+
+def test_epoch_without_host_matches_on_pid():
+    rows = [
+        dict(name="DLIOBenchmark._train", cat="dlio_benchmark", pid=1, tid=1, ts=0 * S, dur=10 * S),
+        dict(name="read", cat="POSIX", pid=1, tid=1, ts=1 * S, dur=1 * S, ret=4096, file_name="/x/data/f1",
+             host_name="h0", host_hash="10"),
+    ]
+    an = DFTracerAnalyzer(AnalyzerPresetConfigDLIO(), checkpoint=False, time_granularity=5, time_sliced=True,
+                          assign_epochs=True)
+    res = an.analyze_events(DFTracerAnalyzer.events_from_records(pd.DataFrame(rows)),
+                            view_types=["epoch", "proc_name", "time_range"])
+    assert res.flat_views[("epoch",)].loc[1, "posix_read_size_sum"] == 4096
