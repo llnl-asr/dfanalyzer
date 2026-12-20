@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cladia"
+version = "0.1.0"
+description = "Learning when and how to fix deep learning I/O stalls from cross-layer traces"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    # The DFAnalyzer in this repository (see [tool.uv.sources]): Cladia's layer summaries use its views.
+    "dftracer-analyzer",
+    # DFTracer's trace reader. Pinned to the version DFAnalyzer pins.
+    "dftracer-utils==0.0.14",
+    "numpy>=2.1.0",
+    "pandas>=2.3.0,<3.0.0",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0,<9.2"]
+
+[tool.uv.sources]
+# Cladia always runs against the DFAnalyzer of the same checkout, two levels up.
+dftracer-analyzer = { path = "../..", editable = true }
+
+[tool.setuptools]
+# The package `cladia` lives in src/ (no extra cladia/ folder).
+package-dir = { "cladia" = "src" }
+packages = ["cladia"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
