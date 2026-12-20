@@ -145,7 +145,11 @@ class Analyzer(abc.ABC):
         self.facts_config = self._build_facts_config(facts_config)
         self.fact_pipeline = None
         self._build_fact_pipeline()
-        self.logical_views = dict(OmegaConf.to_object(preset.logical_views))  # type: ignore
+        # The preset may be a Hydra/OmegaConf node or a plain dataclass instance.
+        logical_views = preset.logical_views
+        if OmegaConf.is_config(logical_views):
+            logical_views = OmegaConf.to_object(logical_views)
+        self.logical_views = dict(logical_views)  # type: ignore
         self.preset = preset
         self.time_approximate = time_approximate
         self.time_granularity = time_granularity
@@ -446,6 +450,72 @@ class Analyzer(abc.ABC):
         result.view_types = view_types
 
         # Return result
+        return result
+
+    def analyze_events(
+        self,
+        events: Union[pd.DataFrame, dd.DataFrame],
+        view_types: List[ViewType],
+        logical_view_types: bool = False,
+        metric_boundaries: ViewMetricBoundaries = {},
+    ) -> AnalysisResult:
+        """Analyzes an event table instead of reading a trace.
+
+        Runs the same steps as `analyze_trace` after the read: post-read
+        processing (filters, epochs, process names, categories), size bins,
+        time slicing, high-level metrics and views. Use it when the caller
+        already holds the events, or needs views the trace reader cannot
+        give, such as epoch views, which need each event's own start time.
+
+        Args:
+            events: One row per event, in the schema `read_trace` returns
+                (see `DFTracerAnalyzer.events_from_records` to build it).
+            view_types: The view types to compute (e.g. ['epoch', 'proc_name', 'time_range']).
+            logical_view_types: Whether to compute views based on logical relationships.
+            metric_boundaries: Precomputed metric boundaries, if any.
+
+        Returns:
+            An AnalysisResult, as `analyze_trace` returns.
+        """
+        if not isinstance(events, dd.DataFrame):
+            events = dd.from_pandas(events, npartitions=max(1, len(events) // 100_000 + 1))
+        proc_view_types = self.ensure_proc_view_type(view_types=view_types)
+        self._events_input = True
+        try:
+            with log_block("read_stats"):
+                raw_stats = self.read_stats(traces=events)
+            with log_block("postread_trace"):
+                traces = self.postread_trace(traces=events, view_types=proc_view_types)
+            with log_block("set_size_bins"):
+                traces = traces.map_partitions(set_size_bins)
+            if self.time_sliced:
+                with log_block("split_duration_records_vectorized"):
+                    traces = traces.map_partitions(
+                        split_duration_records_vectorized,
+                        time_granularity=self.time_granularity,
+                        time_resolution=self.time_resolution,
+                    )
+            with log_block("compute_high_level_metrics"):
+                hlm = self.compute_high_level_metrics(
+                    checkpoint_name=self.get_hlm_checkpoint_name(view_types=proc_view_types),
+                    traces=traces,
+                    view_types=proc_view_types,
+                )
+                (hlm, raw_stats) = persist(hlm, raw_stats)
+                self._wait_for([hlm, raw_stats])
+            result = self._analyze_hlm(
+                hlm=hlm,
+                logical_view_types=logical_view_types,
+                metric_boundaries=metric_boundaries,
+                profile_hlm=None,
+                proc_view_types=proc_view_types,
+                raw_stats=raw_stats,
+                system_metrics=None,
+                trace_hlm=None,
+            )
+        finally:
+            self._events_input = False
+        result.view_types = view_types
         return result
 
     def read_stats(self, traces: dd.DataFrame, profiles: Optional[dd.DataFrame] = None) -> RawStats:

@@ -45,6 +45,7 @@ from .analyzer import Analyzer
 from .constants import (
     COL_ACC_PAT,
     COL_COUNT,
+    COL_EPOCH,
     COL_FILE_NAME,
     COL_FUNC_NAME,
     COL_HOST_NAME,
@@ -55,6 +56,8 @@ from .constants import (
     COL_TIME_END,
     COL_TIME_RANGE,
     COL_TIME_START,
+    POSIX_IO_CAT_MAPPING,
+    POSIX_METADATA_FUNCTIONS,
     IOCategory,
 )
 from .types import ReadTraceResult, ViewType
@@ -498,7 +501,86 @@ class DFTracerAnalyzer(Analyzer):
             return self._read_result_from_ipc(results)
 
     def _compute_high_level_metrics(self, traces, view_types, partition_size):
+        if getattr(self, "_events_input", False):
+            # An event table from analyze_events holds one row per event, so the
+            # generic aggregation applies and every view type, epoch included, works.
+            return super()._compute_high_level_metrics(traces, view_types, partition_size)
+        if COL_EPOCH in view_types:
+            raise ValueError(
+                "Epoch views need each event's own start time, which the trace reader "
+                "aggregates away. Build an event table with "
+                "DFTracerAnalyzer.events_from_records and call analyze_events instead."
+            )
         return self._view_hlm(view_types)
+
+    @staticmethod
+    def events_from_records(
+        records: pd.DataFrame,
+        time_origin: Optional[int] = None,
+        time_resolution: float = 1e6,
+    ) -> pd.DataFrame:
+        """Builds an event table for `analyze_events` from raw DFTracer events.
+
+        Args:
+            records: One row per complete event ("ph": "X"), with columns
+                `name`, `cat`, `pid`, `tid`, `ts` and `dur` (microseconds),
+                and optionally `file_name`, `host_name`, `file_hash`,
+                `host_hash` (resolved from the trace's metadata), `ret`,
+                `size_sum`, `offset` (from the event's args) and `has_args`
+                (whether the event had args; assumed true when missing).
+            time_origin: Timestamp (microseconds) that times are relative to;
+                the earliest `ts` when not given.
+            time_resolution: Units of `ts` and `dur` per second.
+
+        Returns:
+            One row per event in the schema `read_trace` returns. I/O category
+            and size follow DFTracer's conventions: POSIX and STDIO events get
+            their I/O category from the function name; their size is the
+            returned byte count of a read or write (when positive), unless the
+            event carries `size_sum`, which takes precedence for any category.
+        """
+        n = len(records)
+        cat = records["cat"].astype(str)
+        name = records["name"].astype(str)
+
+        def col(c, default=np.nan):
+            return records[c] if c in records.columns else pd.Series(default, index=records.index)
+
+        has_args = col("has_args", True).fillna(True).astype(bool).to_numpy()
+        is_posix = cat.str.upper().isin(["POSIX", "STDIO"]).to_numpy() & has_args
+        io_cat_of = {f: c.value for f, c in POSIX_IO_CAT_MAPPING.items()}
+        io_cat_of.update({f: IOCategory.METADATA.value for f in POSIX_METADATA_FUNCTIONS})
+        io_cat = np.where(is_posix, name.map(io_cat_of).fillna(IOCategory.OTHER.value).to_numpy(), IOCategory.OTHER.value)
+        ret = pd.to_numeric(col("ret"), errors="coerce").to_numpy(dtype=float)
+        size_sum = pd.to_numeric(col("size_sum"), errors="coerce").to_numpy(dtype=float)
+        rw = np.isin(io_cat, [IOCategory.READ.value, IOCategory.WRITE.value])
+        size = np.where(~np.isnan(size_sum), size_sum, np.where(is_posix & rw & (ret > 0), ret, np.nan))
+        offset = pd.to_numeric(col("offset"), errors="coerce").to_numpy(dtype=float)
+        offset = np.where(is_posix & (offset >= 0), offset, np.nan)
+        ts = records["ts"].astype("int64").to_numpy()
+        dur = records["dur"].astype("int64").to_numpy()
+        origin = int(ts.min()) if time_origin is None and n else int(time_origin or 0)
+        events = pd.DataFrame(
+            {
+                "cat": cat.str.lower().to_numpy(),
+                COL_FUNC_NAME: name.to_numpy(),
+                "pid": records["pid"].astype("int64").to_numpy(),
+                "tid": records["tid"].astype("int64").to_numpy(),
+                COL_IO_CAT: io_cat.astype("int64"),
+                COL_FILE_NAME: col("file_name", None).astype("string").to_numpy(),
+                COL_HOST_NAME: col("host_name", None).astype("string").to_numpy(),
+                "file_hash": col("file_hash", None).astype("string").to_numpy(),
+                "host_hash": col("host_hash", None).astype("string").to_numpy(),
+                COL_COUNT: np.ones(n, dtype="int64"),
+                COL_TIME: dur / time_resolution,
+                COL_SIZE: pd.array(size, dtype="Float64").astype("Int64"),
+                "offset": pd.array(offset, dtype="Float64").astype("Int64"),
+                COL_TIME_START: ts - origin,
+                COL_TIME_END: ts - origin + dur,
+            },
+            index=pd.RangeIndex(n),
+        )
+        return events
 
     def _view_hlm(self, view_types, profiles=False):
         """Events (or, with profiles=True, profile) HLM via a
@@ -721,7 +803,7 @@ class DFTracerAnalyzer(Analyzer):
         # file once per group it appears in. Ignored patterns must be passed or
         # the count includes files the analysis dropped.
         index_path = getattr(self, "_index_path", None)
-        if index_path:
+        if index_path and not getattr(self, "_events_input", False):
             return count_index_files(getattr(self, "_all_files", []), index_path, tuple(IGNORED_FILE_PATTERNS))
         file_hash = traces["file_hash"]
         return file_hash[file_hash != ""].nunique()
