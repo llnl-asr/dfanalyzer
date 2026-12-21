@@ -1,0 +1,35 @@
+# Which trace events form each Cladia layer.
+#
+# An event belongs to the first layer with a matching rule. A rule matches when every field it
+# gives matches the event: `cat` and `name` exactly, `name_suffix` as a suffix, `name_not_suffix`
+# as a list of suffixes the name must not end with, and `min_dur` as a lower bound (exclusive)
+# on the event's duration in microseconds.
+#
+# Each layer lists the DLIO event first, then the event of an annotated PyTorch script
+# (docs/annotate.md), so traces from both can be read with the same file.
+# POSIX events whose names are not listed are ignored.
+
+layers:
+  posix_read:          # RP: POSIX reads by the loader workers (by the main process if there are none)
+    - {cat: POSIX, name: [read, pread, pread64, readv]}
+  posix_write:         # RPW
+    - {cat: POSIX, name: [write, pwrite, pwrite64]}
+  ignore:              # every other POSIX call belongs to no layer
+    - {cat: POSIX}
+  compute:             # C: the accelerator compute step
+    - {name_suffix: Framework.compute}
+    - {cat: compute, name: compute}
+  fetch:               # F: the main process waiting for a batch
+    - {name: loop.iter}
+    - {cat: dataloader, name: fetch.iter}
+  epoch:               # EP: one event per epoch
+    - {name: epoch.block}
+    - {cat: pipeline, name: epoch}
+  item:                # ITEM: per-sample work in a loader worker
+    - {name: TorchDataset.__getitem__}
+    - {cat: data, name: item}
+  read_decode:         # RD: read and decode inside the reader
+    - {cat: reader, name_not_suffix: [.__init__, .next, .finalize, .load_index, .read_index]}
+    - {cat: data, name: preprocess}
+  checkpoint:          # CK: checkpoint saves
+    - {cat: checkpoint, min_dur: 0}

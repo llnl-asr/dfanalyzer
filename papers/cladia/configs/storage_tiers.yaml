@@ -1,0 +1,14 @@
+# Storage tier of a checkpoint location: `shared` (a parallel or network file system that every
+# node sees) or `local` (storage on the node itself).
+#
+# The file-system type decides first. The collection kit records it from /proc/mounts when the
+# run starts. For runs collected without the kit, the path prefixes below decide: add the mount
+# points of your site's shared file systems under `shared`.
+
+fstypes:
+  shared: [lustre, gpfs, nfs, nfs4, beegfs, cephfs, ceph, panfs, orangefs, pvfs2, wekafs, daos, virtiofs]
+  local: [tmpfs, ramfs, ext2, ext3, ext4, xfs, btrfs, zfs, overlay]
+
+prefixes:
+  shared: []
+  local: [/tmp/, /var/tmp/, /dev/shm/]
