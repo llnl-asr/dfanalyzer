@@ -296,7 +296,8 @@ def split_duration_records_vectorized(
 
     # Calculate time values
     is_last_chunk = chunk_numbers == (n_chunks.repeat(n_chunks) - 1)
-    time_values = np.full(len(chunk_numbers), time_granularity)
+    # float, or an integer granularity would truncate the sub-granularity remainders below
+    time_values = np.full(len(chunk_numbers), float(time_granularity))
 
     # Handle remainders for last chunks
     remainders = durations % time_granularity
