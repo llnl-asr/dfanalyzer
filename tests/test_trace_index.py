@@ -2,6 +2,7 @@
 
 import os
 
+import pandas as pd
 import pytest
 from dftracer.analyzer.trace_index import TraceIndex
 
@@ -62,8 +63,7 @@ def test_detect_preset_ignores_plain_pfw_files(tmp_path):
 def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_path, dask_cluster):
     from dftracer.analyzer import init_with_hydra
 
-    trace_dir = tmp_path / "traces"
-    trace_path = _write_trace(trace_dir)
+    trace_path = _write_trace(tmp_path / "traces")
 
     def run():
         dfa = init_with_hydra(
@@ -89,5 +89,58 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
 
     first = run()
     assert any(f.endswith(".pfw.gz") and not f.startswith("trace-") for f in os.listdir(trace_path))
-    assert (trace_dir / "manifest.json").is_file()
     assert run() == first
+
+
+def _analyze_in_process(trace_path, checkpoint_dir, run_dir, *overrides):
+    """The flat views of a run with checkpoints and no cluster."""
+    from dftracer.analyzer import init_with_hydra
+
+    dfa = init_with_hydra(
+        hydra_overrides=[
+            "analyzer=dftracer",
+            "analyzer/preset=posix",
+            "analyzer.checkpoint=True",
+            f"analyzer.checkpoint_dir={checkpoint_dir}",
+            "cluster=none",
+            f"hydra.run.dir={run_dir}",
+            f"hydra.runtime.output_dir={run_dir}",
+            f"trace_path={trace_path}",
+            *overrides,
+        ]
+    )
+    try:
+        return dfa.analyze_trace().flat_views
+    finally:
+        dfa.shutdown()
+
+
+def test_checkpoints_in_the_trace_dir_keep_the_trace_group_manifest(tmp_path):
+    import json
+
+    _write_trace(tmp_path / "traces" / "compact")
+    manifest = tmp_path / "traces" / "manifest.json"
+    manifest.write_text(json.dumps({"groups": {"compact": "compact"}}))
+    before = manifest.read_bytes()
+    args = (tmp_path / "traces", tmp_path / "traces", tmp_path, "view_types=[time_range]")
+    for _ in range(2):
+        assert _analyze_in_process(*args, "analyzer.trace_groups=[compact]")
+        assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("view_types=[time_range]", "view_types=[time_range,file_name]"),
+        ("analyzer.time_granularity=0.25", "analyzer.time_granularity=0.75"),
+    ],
+)
+def test_a_run_does_not_reuse_the_checkpoints_of_other_settings(tmp_path, trace_copy, first, second):
+    trace_path = trace_copy("dftracer-posix")
+    _analyze_in_process(trace_path, tmp_path / "shared", tmp_path, first)
+    warm = _analyze_in_process(trace_path, tmp_path / "shared", tmp_path, second)
+    fresh = _analyze_in_process(trace_path, tmp_path / "fresh", tmp_path, second)
+    assert set(warm) == set(fresh)
+    for key in fresh:
+        warm_view = warm[key].sort_index().to_pandas()
+        pd.testing.assert_frame_equal(warm_view, fresh[key].sort_index().to_pandas(), check_dtype=False)

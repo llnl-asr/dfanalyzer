@@ -4,11 +4,9 @@ import gzip
 import json
 import math
 import re
-from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import pytest
-from dftracer.analyzer.checkpoint_index import INDEX_FILENAME, record_checkpoint
 from dftracer.analyzer.checkpoint_table import read_table, write_table
 from dftracer.utils import DataFrame, DType, Series
 from dftracer.utils.errors import DFTUtilsParseError, DFTUtilsValueError
@@ -161,9 +159,11 @@ def _analyzer(tmp_path):
     analyzer = object.__new__(DFTracerAnalyzer)
     analyzer.checkpoint = True
     analyzer.checkpoint_dir = str(tmp_path)
-    analyzer._checkpoint_entries = {}
     analyzer.time_granularity = 5
     analyzer.time_resolution = 1e6
+    analyzer.time_sliced = False
+    analyzer.profile_time_granularity = 5
+    analyzer.profile_distribution = "uniform"
     return analyzer
 
 
@@ -171,7 +171,7 @@ def _analyzer(tmp_path):
 def test_a_checkpoint_with_an_old_name_is_recomputed(tmp_path, old_name):
     analyzer = _analyzer(tmp_path)
     name = analyzer.get_checkpoint_name("hlm", "proc_name")
-    assert re.fullmatch("[0-9a-f]{64}", name)
+    assert re.fullmatch("hlm_proc_name_[0-9a-f]{16}", name)
     old = pd.DataFrame({"x": [9]}, index=pd.Index(["old"], name="k"))
     DataFrame.from_pandas(old).write_table(f"{tmp_path}/{old_name}.pfw.gz", name="old", mode="overwrite")
     fresh = DataFrame.from_dict({"k": ["new"], "x": [1]}).set_index(["k"])
@@ -186,74 +186,54 @@ def test_a_checkpoint_with_an_old_name_is_recomputed(tmp_path, old_name):
     assert calls == [1]
 
 
-def test_checkpoint_names_keep_fractional_granularity_and_time_resolution(tmp_path):
+@pytest.mark.parametrize(
+    "setting, values",
+    [
+        ("time_granularity", (0.25, 0.75)),
+        ("time_resolution", (1e6, 1e9)),
+        ("time_sliced", (False, True)),
+        ("profile_time_granularity", (5, 2.5, None)),
+        ("profile_distribution", ("uniform", "weighted")),
+    ],
+)
+def test_a_checkpoint_name_changes_with_each_setting(tmp_path, setting, values):
     analyzer = _analyzer(tmp_path)
-    names = []
-    for granularity, resolution in [(0.25, 1e6), (0.75, 1e6), (0.25, 2e6)]:
-        analyzer.time_granularity = granularity
-        analyzer.time_resolution = resolution
-        names.append(analyzer.get_checkpoint_name("_flat_view", "time_range"))
-    assert len(set(names)) == 3
-    assert all(re.fullmatch("[0-9a-f]{64}", name) for name in names)
-    analyzer.time_granularity = 0.25
-    analyzer.time_resolution = 1_000_000
-    assert analyzer.get_checkpoint_name("_flat_view", "time_range") == names[0]
-    assert analyzer.get_stats_checkpoint_name() != names[0]
+    names = set()
+    for value in values:
+        setattr(analyzer, setting, value)
+        names |= {analyzer.get_checkpoint_name("_flat_view", "time_range"), analyzer.get_stats_checkpoint_name()}
+    assert len(names) == 2 * len(values)
 
 
-def test_checkpoint_index_preserves_view_components_and_repairs_missing_entries(tmp_path):
+def test_a_checkpoint_name_depends_on_the_values_not_their_types_or_order(tmp_path):
+    analyzer = _analyzer(tmp_path)
+    name = analyzer.get_checkpoint_name("_flat_view", "time_range", view_types=["proc_name", "time_range"])
+    analyzer.time_granularity, analyzer.time_resolution, analyzer.profile_time_granularity = 5.0, 1_000_000, 5.0
+    assert analyzer.get_checkpoint_name("_flat_view", "time_range", view_types=["time_range", "proc_name"]) == name
+    assert analyzer.get_checkpoint_name("_flat_view", "time_range", view_types=["time_range"]) != name
+    assert analyzer.get_checkpoint_name("_view", "a_b") != analyzer.get_checkpoint_name("_view", "a", "b")
+
+
+def test_a_flat_view_checkpoint_describes_itself(tmp_path):
     analyzer = _analyzer(tmp_path)
     key = ("proc_name", "host_name")
     view = DataFrame.from_dict({"host_name": ["host"], "count": [4]}).set_index(["host_name"])
-    stats = {"time_granularity": 5}
-    analyzer.store_flat_views({key: view})
-    analyzer.restore_extra_data(analyzer.get_stats_checkpoint_name(), fallback=lambda: stats)
+    analyzer.store_flat_views({key: view}, view_types=["time_range", "proc_name"])
 
-    index = tmp_path / INDEX_FILENAME
-    index.unlink()
-    _assert_same(analyzer.restore_flat_views([key])[key], view)
-    assert analyzer.restore_extra_data(analyzer.get_stats_checkpoint_name(), fallback=dict) == stats
-
-    contents = json.loads(index.read_text())
-    assert contents == {
-        "version": 1,
-        "checkpoints": {
-            f"{analyzer.get_checkpoint_name('_flat_view', *key)}.pfw.gz": {
-                "kind": "_flat_view",
-                "view_parts": list(key),
-                "time_granularity": 5,
-                "time_resolution": 1e6,
-            },
-            f"{analyzer.get_stats_checkpoint_name()}.json": {
-                "kind": "_raw_stats",
-                "view_parts": [],
-                "time_granularity": 5,
-                "time_resolution": 1e6,
-            },
-        },
+    _assert_same(analyzer.restore_flat_views([key], view_types=["proc_name", "time_range"])[key], view)
+    assert analyzer.restore_flat_views([key], view_types=["proc_name"]) == {}
+    (path,) = tmp_path.glob("_flat_view_*.pfw.gz")
+    with gzip.open(path, "rt") as f:
+        meta = json.loads(f.readline())["args"]["meta"]
+    assert meta == {
+        "view_key": ["proc_name", "host_name"],
+        "view_types": ["proc_name", "time_range"],
+        "time_granularity": 5,
+        "time_resolution": 1e6,
+        "time_sliced": False,
+        "profile_time_granularity": 5,
+        "profile_distribution": "uniform",
     }
-
-
-def test_checkpoint_index_keeps_concurrent_updates(tmp_path):
-    def record(index):
-        record_checkpoint(str(tmp_path), f"{index:064x}.pfw.gz", ("_flat_view", str(index)), (0.25, 1e6))
-
-    with ThreadPoolExecutor(max_workers=4) as workers:
-        list(workers.map(record, range(16)))
-
-    entries = json.loads((tmp_path / INDEX_FILENAME).read_text())["checkpoints"]
-    assert set(entries) == {f"{index:064x}.pfw.gz" for index in range(16)}
-
-
-def test_checkpoint_manifest_replaces_unrelated_manifest(tmp_path):
-    path = tmp_path / "manifest.json"
-    path.write_text('{"groups": {"run": "run"}}')
-    filename = f"{'a' * 64}.pfw.gz"
-    record_checkpoint(str(tmp_path), filename, ("_flat_view", "time_range"), (0.25, 1e6))
-
-    contents = json.loads(path.read_text())
-    assert set(contents) == {"version", "checkpoints"}
-    assert contents["checkpoints"][filename]["view_parts"] == ["time_range"]
 
 
 @pytest.mark.smoke

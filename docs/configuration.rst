@@ -92,10 +92,9 @@ Common Analyzer Parameters
    * - ``analyzer.checkpoint_dir``
      - string
      - ``${hydra:runtime.output_dir}/checkpoints``
-     - Directory for saving checkpoints. Use a dedicated directory for each trace and preset.
-       Checkpoint filenames use SHA-256 digests. The ``manifest.json`` file
-       maps each filename to its checkpoint kind, view components, and time settings.
-       DFAnalyzer replaces any unrelated ``manifest.json`` in this directory.
+     - Directory for saving checkpoints. Use a dedicated directory for each trace,
+       trace group selection and preset. A filename ends in a digest of the view
+       types and time settings, and the header of each table lists them.
    * - ``analyzer.time_approximate``
      - bool
      - ``true``
