@@ -3,10 +3,13 @@
 import gzip
 import json
 import math
+import re
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import pytest
-from dftracer.analyzer.checkpoint_table import FORMAT_TAG, read_table, write_table
+from dftracer.analyzer.checkpoint_index import INDEX_FILENAME, record_checkpoint
+from dftracer.analyzer.checkpoint_table import read_table, write_table
 from dftracer.utils import DataFrame, DType, Series
 from dftracer.utils.errors import DFTUtilsParseError, DFTUtilsValueError
 
@@ -158,17 +161,19 @@ def _analyzer(tmp_path):
     analyzer = object.__new__(DFTracerAnalyzer)
     analyzer.checkpoint = True
     analyzer.checkpoint_dir = str(tmp_path)
+    analyzer._checkpoint_entries = {}
     analyzer.time_granularity = 5
+    analyzer.time_resolution = 1e6
     return analyzer
 
 
-def test_a_checkpoint_of_the_pandas_build_is_not_read(tmp_path):
-    """The pandas build named a checkpoint without the format tag; its table is recomputed, not read."""
+@pytest.mark.parametrize("old_name", ["hlm_proc_name_5", "hlm_proc_name_5_frames"])
+def test_a_checkpoint_with_an_old_name_is_recomputed(tmp_path, old_name):
     analyzer = _analyzer(tmp_path)
     name = analyzer.get_checkpoint_name("hlm", "proc_name")
-    assert name.endswith(f"_{FORMAT_TAG}")
+    assert re.fullmatch("[0-9a-f]{64}", name)
     old = pd.DataFrame({"x": [9]}, index=pd.Index(["old"], name="k"))
-    DataFrame.from_pandas(old).write_table(f"{tmp_path}/hlm_proc_name_5.pfw.gz", name="old", mode="overwrite")
+    DataFrame.from_pandas(old).write_table(f"{tmp_path}/{old_name}.pfw.gz", name="old", mode="overwrite")
     fresh = DataFrame.from_dict({"k": ["new"], "x": [1]}).set_index(["k"])
     calls = []
 
@@ -179,6 +184,79 @@ def test_a_checkpoint_of_the_pandas_build_is_not_read(tmp_path):
     assert analyzer.restore_view(name, fallback=fallback) is fresh
     assert analyzer.restore_view(name, fallback=fallback).get_level_values("k").to_list() == ["new"]
     assert calls == [1]
+
+
+def test_checkpoint_names_keep_fractional_granularity_and_time_resolution(tmp_path):
+    analyzer = _analyzer(tmp_path)
+    names = []
+    for granularity, resolution in [(0.25, 1e6), (0.75, 1e6), (0.25, 2e6)]:
+        analyzer.time_granularity = granularity
+        analyzer.time_resolution = resolution
+        names.append(analyzer.get_checkpoint_name("_flat_view", "time_range"))
+    assert len(set(names)) == 3
+    assert all(re.fullmatch("[0-9a-f]{64}", name) for name in names)
+    analyzer.time_granularity = 0.25
+    analyzer.time_resolution = 1_000_000
+    assert analyzer.get_checkpoint_name("_flat_view", "time_range") == names[0]
+    assert analyzer.get_stats_checkpoint_name() != names[0]
+
+
+def test_checkpoint_index_preserves_view_components_and_repairs_missing_entries(tmp_path):
+    analyzer = _analyzer(tmp_path)
+    key = ("proc_name", "host_name")
+    view = DataFrame.from_dict({"host_name": ["host"], "count": [4]}).set_index(["host_name"])
+    stats = {"time_granularity": 5}
+    analyzer.store_flat_views({key: view})
+    analyzer.restore_extra_data(analyzer.get_stats_checkpoint_name(), fallback=lambda: stats)
+
+    index = tmp_path / INDEX_FILENAME
+    index.unlink()
+    _assert_same(analyzer.restore_flat_views([key])[key], view)
+    assert analyzer.restore_extra_data(analyzer.get_stats_checkpoint_name(), fallback=dict) == stats
+
+    contents = json.loads(index.read_text())
+    assert contents == {
+        "version": 1,
+        "checkpoints": {
+            f"{analyzer.get_checkpoint_name('_flat_view', *key)}.pfw.gz": {
+                "kind": "_flat_view",
+                "view_parts": list(key),
+                "time_granularity": 5,
+                "time_resolution": 1e6,
+            },
+            f"{analyzer.get_stats_checkpoint_name()}.json": {
+                "kind": "_raw_stats",
+                "view_parts": [],
+                "time_granularity": 5,
+                "time_resolution": 1e6,
+            },
+        },
+    }
+
+
+def test_checkpoint_index_keeps_concurrent_updates(tmp_path):
+    def record(index):
+        record_checkpoint(str(tmp_path), f"{index:064x}.pfw.gz", ("_flat_view", str(index)), (0.25, 1e6))
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(record, range(16)))
+
+    entries = json.loads((tmp_path / INDEX_FILENAME).read_text())["checkpoints"]
+    assert set(entries) == {f"{index:064x}.pfw.gz" for index in range(16)}
+
+
+def test_manifest_rename_preserves_all_existing_entries(tmp_path):
+    def record(view, filename):
+        record_checkpoint(str(tmp_path), filename, ("_flat_view", view), (0.25, 1e6))
+
+    record("time_range", f"{'a' * 64}.pfw.gz")
+    record("proc_name", f"{'b' * 64}.pfw.gz")
+    manifest = tmp_path / "manifest.json"
+    legacy = manifest.rename(tmp_path / "checkpoint-index.json")
+
+    record("time_range", f"{'a' * 64}.pfw.gz")
+
+    assert manifest.read_text() == legacy.read_text()
 
 
 @pytest.mark.smoke

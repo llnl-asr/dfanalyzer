@@ -20,9 +20,10 @@ from .analysis_utils import (
     set_size_bins,
     split_duration_records_vectorized,
 )
+from .checkpoint_index import record_checkpoint
 from .checkpoint_table import FORMAT_TAG, read_table, write_table
 from .cluster import AutoClient, NullClient
-from .config import CHECKPOINT_VIEWS, HASH_CHECKPOINT_NAMES, AnalyzerPresetConfig, FactsConfig
+from .config import CHECKPOINT_VIEWS, AnalyzerPresetConfig, FactsConfig
 from .fact_engine import FactPipeline
 from .constants import (
     COL_COUNT,
@@ -47,7 +48,7 @@ from .types import (
 from .frames.expr import evaluate, query
 from .frames.flat_metrics import process_flat_metrics
 from .frames.main_view import group_main_view, reconcile
-from .utils.file_utils import ensure_dir
+from .utils.file_utils import ensure_dir, write_json_atomic
 from .utils.log_utils import console_block, console_progress_block, log_block
 
 
@@ -146,6 +147,7 @@ class Analyzer(abc.ABC):
 
         self.checkpoint = checkpoint
         self.checkpoint_dir = checkpoint_dir
+        self._checkpoint_entries: dict[str, tuple[tuple[str, ...], tuple[float, float]]] = {}
         self.dask_client = self._resolve_client()
         self.debug = debug
         self.profile_distribution = profile_distribution
@@ -775,23 +777,20 @@ class Analyzer(abc.ABC):
             write_to_disk=CHECKPOINT_VIEWS,
         )
 
-    def get_checkpoint_name(self, *args) -> str:
-        """Generates a standardized name for a checkpoint.
+    def get_checkpoint_name(self, *args: str) -> str:
+        """Hash the checkpoint kind, view, time settings, and format."""
+        time_settings = (float(self.time_granularity), float(self.time_resolution))
+        identity = json.dumps((FORMAT_TAG, args, time_settings), separators=(",", ":"))
+        name = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        if self.checkpoint:
+            self._checkpoint_entries[name] = (args, time_settings)
+        return name
 
-        Joins the provided arguments with underscores. If HASH_CHECKPOINT_NAMES
-        is True, it returns an MD5 hash of the name.
-
-        Args:
-            *args: String components to form the checkpoint name.
-
-        Returns:
-            A string representing the checkpoint name.
-        """
-        args = list(args) + [str(int(self.time_granularity))]
-        checkpoint_name = "_".join((*args, FORMAT_TAG))
-        if HASH_CHECKPOINT_NAMES:
-            return hashlib.md5(checkpoint_name.encode("utf-8")).hexdigest()
-        return checkpoint_name
+    def _record_checkpoint(self, name: str, suffix: str) -> None:
+        entry = self._checkpoint_entries.get(name)
+        if entry is not None:
+            parts, time_settings = entry
+            record_checkpoint(self.checkpoint_dir, f"{name}{suffix}", parts, time_settings)
 
     def get_checkpoint_path(self, name: str) -> str:
         """Constructs the full path for a given checkpoint name.
@@ -906,10 +905,13 @@ class Analyzer(abc.ABC):
     def write_checkpoint(self, view: DataFrame, name: str) -> None:
         """Write the frame `view` as checkpoint `name`."""
         write_table(view, path=self.checkpoint_file(name), name=name)
+        self._record_checkpoint(name, ".pfw.gz")
 
     def read_checkpoint(self, name: str) -> DataFrame:
         """Read checkpoint `name` with its dtypes and index restored."""
-        return read_table(self.checkpoint_file(name))
+        view = read_table(self.checkpoint_file(name))
+        self._record_checkpoint(name, ".pfw.gz")
+        return view
 
     def is_logical_view_of(self, view_key: ViewKey, parent_view_type: ViewType) -> bool:
         if len(view_key) == 2:
@@ -943,9 +945,11 @@ class Analyzer(abc.ABC):
             if force or not os.path.exists(data_path):
                 data = fallback()
                 self.store_extra_data(data=data, data_path=data_path)
-                return data
-            with open(data_path, "r") as f:
-                return json.load(f)
+            else:
+                with open(data_path, "r") as f:
+                    data = json.load(f)
+            self._record_checkpoint(name, ".json")
+            return data
         return fallback()
 
     def restore_flat_views(self, view_keys: List[ViewKey]) -> Dict[ViewKey, DataFrame]:
@@ -1002,8 +1006,7 @@ class Analyzer(abc.ABC):
             data: The dictionary of data to be saved.
             data_path: The full path to the JSON file where data will be stored.
         """
-        with open(data_path, "w") as f:
-            return json.dump(data, f)
+        write_json_atomic(data_path, data)
 
     def store_flat_views(self, flat_views: Dict[ViewKey, DataFrame]) -> None:
         for view_key in flat_views:

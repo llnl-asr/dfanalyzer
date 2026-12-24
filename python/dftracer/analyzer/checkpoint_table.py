@@ -6,7 +6,7 @@ from dftracer.utils import DataFrame
 from dftracer.utils.trace import TraceViewer
 
 FORMAT_TAG = "frames"
-"""Part of every checkpoint name, so a checkpoint written in another frame format is not read."""
+"""Part of the checkpoint identity, so each frame format has distinct filenames."""
 
 
 def write_table(frame: DataFrame, path: str, name: str, meta: dict | None = None) -> None:
