@@ -68,12 +68,7 @@ def record_checkpoint(
         fcntl.flock(lock, fcntl.LOCK_EX)
         path, index = _locate_index(root)
         if index is None:
-            legacy = root / "checkpoint-index.json"
-            index = _read_json(legacy)
-            if index is None:
-                index = {"version": INDEX_VERSION, "checkpoints": {}}
-            else:
-                _check_index(legacy, index)
+            index = {"version": INDEX_VERSION, "checkpoints": {}}
         elif index["checkpoints"].get(filename) == entry:
             return
         index["checkpoints"][filename] = entry

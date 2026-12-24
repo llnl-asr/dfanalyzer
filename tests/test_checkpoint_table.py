@@ -245,20 +245,6 @@ def test_checkpoint_index_keeps_concurrent_updates(tmp_path):
     assert set(entries) == {f"{index:064x}.pfw.gz" for index in range(16)}
 
 
-def test_manifest_rename_preserves_all_existing_entries(tmp_path):
-    def record(view, filename):
-        record_checkpoint(str(tmp_path), filename, ("_flat_view", view), (0.25, 1e6))
-
-    record("time_range", f"{'a' * 64}.pfw.gz")
-    record("proc_name", f"{'b' * 64}.pfw.gz")
-    manifest = tmp_path / "manifest.json"
-    legacy = manifest.rename(tmp_path / "checkpoint-index.json")
-
-    record("time_range", f"{'a' * 64}.pfw.gz")
-
-    assert manifest.read_text() == legacy.read_text()
-
-
 @pytest.mark.smoke
 def test_restore_view_writes_the_checkpoint_here_not_in_a_dask_graph(tmp_path):
     """A Dask graph would hold a second copy of the frame until the write ends."""
