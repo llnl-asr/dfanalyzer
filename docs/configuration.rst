@@ -95,6 +95,8 @@ Common Analyzer Parameters
      - Directory for saving checkpoints. Use a separate directory for each trace and preset.
        Checkpoint filenames use SHA-256 digests. The ``manifest.json`` file
        maps each filename to its checkpoint kind, view components, and time settings.
+       When the directory already has a trace-group manifest, the checkpoint catalog
+       is named ``checkpoint-manifest.json``.
    * - ``analyzer.time_approximate``
      - bool
      - ``true``

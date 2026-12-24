@@ -13,6 +13,8 @@ from dftracer.utils.dask import DaskTraceViewer, DistributedIndexResult, distrib
 from dftracer.utils.index import AggregationConfig, Indexer
 from dftracer.utils.trace import discover_trace_files
 
+from .checkpoint_index import is_checkpoint_manifest
+
 if TYPE_CHECKING:
     from dask.distributed import Client
 
@@ -23,7 +25,7 @@ def _resolve_inputs(
 ) -> tuple[str, list[str] | None]:
     """Resolve a trace path into ``(directory, files)`` for the Indexer.
 
-    A directory with a ``manifest.json`` selects the subdirectories of
+    A directory with a trace-group ``manifest.json`` selects the subdirectories of
     `trace_groups` (all groups when unset) and returns ``("", files)``. A plain
     directory returns ``(directory, None)``. A file or glob returns ``("", files)``.
     Raises FileNotFoundError when `trace_groups` is set and no manifest exists,
@@ -33,7 +35,11 @@ def _resolve_inputs(
         return "", discover_trace_files(trace_path)
 
     manifest_path = os.path.join(trace_path, "manifest.json")
-    if not os.path.isfile(manifest_path):
+    manifest = None
+    if os.path.isfile(manifest_path):
+        with open(manifest_path, encoding="utf-8") as f:
+            manifest = json.load(f)
+    if manifest is None or is_checkpoint_manifest(manifest):
         if trace_groups:
             raise FileNotFoundError(
                 f"trace_groups={trace_groups} requested but no manifest.json at "
@@ -44,8 +50,6 @@ def _resolve_inputs(
             return "", []
         return trace_path, None
 
-    with open(manifest_path) as f:
-        manifest = json.load(f)
     group_map = manifest.get("groups") or {}
 
     selected = trace_groups if trace_groups else sorted(group_map.keys())

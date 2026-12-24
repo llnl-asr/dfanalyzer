@@ -59,10 +59,16 @@ def test_detect_preset_ignores_plain_pfw_files(tmp_path):
         detect_preset(str(tmp_path))
 
 
-def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_path, dask_cluster):
+@pytest.mark.parametrize("grouped", [False, True])
+def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_path, dask_cluster, grouped):
     from dftracer.analyzer import init_with_hydra
 
-    trace_path = _write_trace(tmp_path / "traces")
+    trace_dir = tmp_path / "traces"
+    _write_trace(trace_dir / "run" if grouped else trace_dir)
+    trace_path = str(trace_dir)
+    groups = '{"groups": {"run": "run"}}'
+    if grouped:
+        (trace_dir / "manifest.json").write_text(groups)
 
     def run():
         dfa = init_with_hydra(
@@ -88,4 +94,9 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
 
     first = run()
     assert any(f.endswith(".pfw.gz") and not f.startswith("trace-") for f in os.listdir(trace_path))
+    if grouped:
+        assert (trace_dir / "manifest.json").read_text() == groups
+        assert (trace_dir / "checkpoint-manifest.json").is_file()
+    else:
+        assert (trace_dir / "manifest.json").is_file()
     assert run() == first
