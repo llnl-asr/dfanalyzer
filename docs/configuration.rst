@@ -92,7 +92,10 @@ Common Analyzer Parameters
    * - ``analyzer.checkpoint_dir``
      - string
      - ``${hydra:runtime.output_dir}/checkpoints``
-     - Directory for saving checkpoints.
+     - Directory for saving checkpoints. Use a dedicated directory for each trace,
+       trace group selection and preset. A filename ends in a digest of the view
+       types and analysis settings. The header of each table lists the settings,
+       and that of a flat view also lists its view key and view types.
    * - ``analyzer.time_approximate``
      - bool
      - ``true``

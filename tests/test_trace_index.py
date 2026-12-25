@@ -2,6 +2,7 @@
 
 import os
 
+import pandas as pd
 import pytest
 from dftracer.analyzer.trace_index import TraceIndex
 
@@ -89,3 +90,67 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
     first = run()
     assert any(f.endswith(".pfw.gz") and not f.startswith("trace-") for f in os.listdir(trace_path))
     assert run() == first
+
+
+def _analyze_in_process(trace_path, checkpoint_dir, run_dir, *overrides, preset="posix"):
+    """The result of a run with checkpoints and no cluster."""
+    from dftracer.analyzer import init_with_hydra
+
+    dfa = init_with_hydra(
+        hydra_overrides=[
+            "analyzer=dftracer",
+            f"analyzer/preset={preset}",
+            "analyzer.checkpoint=True",
+            f"analyzer.checkpoint_dir={checkpoint_dir}",
+            "cluster=none",
+            f"hydra.run.dir={run_dir}",
+            f"hydra.runtime.output_dir={run_dir}",
+            f"trace_path={trace_path}",
+            *overrides,
+        ]
+    )
+    try:
+        return dfa.analyze_trace()
+    finally:
+        dfa.shutdown()
+
+
+def test_checkpoints_in_the_trace_dir_keep_the_trace_group_manifest(tmp_path):
+    import json
+
+    _write_trace(tmp_path / "traces" / "compact")
+    manifest = tmp_path / "traces" / "manifest.json"
+    manifest.write_text(json.dumps({"groups": {"compact": "compact"}}))
+    before = manifest.read_bytes()
+    args = (tmp_path / "traces", tmp_path / "traces", tmp_path, "view_types=[time_range]")
+    for _ in range(2):
+        assert _analyze_in_process(*args, "analyzer.trace_groups=[compact]").flat_views
+        assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "preset, first, second",
+    [
+        ("posix", "view_types=[time_range]", "view_types=[time_range,file_name]"),
+        ("posix", "analyzer.time_granularity=0.25", "analyzer.time_granularity=0.75"),
+        ("dlio", "analyzer.assign_epochs=False", "analyzer.assign_epochs=True"),
+    ],
+)
+def test_a_run_does_not_reuse_the_checkpoints_of_other_settings(tmp_path, trace_copy, preset, first, second):
+    trace_path = trace_copy(f"dftracer-{preset}")
+    _analyze_in_process(trace_path, tmp_path / "shared", tmp_path, first, preset=preset)
+    warm = _analyze_in_process(trace_path, tmp_path / "shared", tmp_path, second, preset=preset).flat_views
+    fresh = _analyze_in_process(trace_path, tmp_path / "fresh", tmp_path, second, preset=preset).flat_views
+    assert set(warm) == set(fresh)
+    for key in fresh:
+        warm_view = warm[key].sort_index().to_pandas()
+        pd.testing.assert_frame_equal(warm_view, fresh[key].sort_index().to_pandas(), check_dtype=False)
+
+
+def test_raw_stats_are_not_reused_for_other_view_types(tmp_path):
+    """Without file_name the read drops the events of ignored files before the stats."""
+    trace_path = _write_trace(tmp_path / "traces")
+    _analyze_in_process(trace_path, tmp_path / "shared", tmp_path, "view_types=[time_range]")
+    second = "view_types=[time_range,file_name]"
+    warm = _analyze_in_process(trace_path, tmp_path / "shared", tmp_path, second).raw_stats
+    assert warm == _analyze_in_process(trace_path, tmp_path / "fresh", tmp_path, second).raw_stats

@@ -102,6 +102,9 @@ class DFTracerAnalyzer(Analyzer):
         self.assign_epochs = assign_epochs
         self.trace_groups = list(trace_groups) if trace_groups else None
 
+    def _checkpoint_settings(self):
+        return {**super()._checkpoint_settings(), "assign_epochs": bool(self.assign_epochs)}
+
     def _index_client(self) -> Client | None:
         """The client to build the index on, or None to build it in this process."""
         client = getattr(self, "dask_client", None)

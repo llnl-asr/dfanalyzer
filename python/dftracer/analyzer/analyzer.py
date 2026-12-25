@@ -10,7 +10,7 @@ import structlog
 from dask.distributed import get_client
 from dftracer.utils import DataFrame, Series
 from omegaconf import OmegaConf, open_dict
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from .analysis_utils import (
     floor_divide,
@@ -22,7 +22,7 @@ from .analysis_utils import (
 )
 from .checkpoint_table import FORMAT_TAG, read_table, write_table
 from .cluster import AutoClient, NullClient
-from .config import CHECKPOINT_VIEWS, HASH_CHECKPOINT_NAMES, AnalyzerPresetConfig, FactsConfig
+from .config import CHECKPOINT_VIEWS, AnalyzerPresetConfig, FactsConfig
 from .fact_engine import FactPipeline
 from .constants import (
     COL_COUNT,
@@ -378,7 +378,7 @@ class Analyzer(abc.ABC):
                     )
                     read_result.profiles = profiles
             with log_block("read_stats"):
-                raw_stats = self.read_stats(traces=traces, profiles=profiles)
+                raw_stats = self.read_stats(traces=traces, profiles=profiles, view_types=proc_view_types)
             with log_block("postread_trace"):
                 traces = self.postread_trace(traces=traces, view_types=proc_view_types)
             if getattr(self.preset, "auto_layers_by_category", False):
@@ -442,7 +442,12 @@ class Analyzer(abc.ABC):
         # Return result
         return result
 
-    def read_stats(self, traces: DataFrame, profiles: Optional[DataFrame] = None) -> RawStats:
+    def read_stats(
+        self,
+        traces: DataFrame,
+        profiles: Optional[DataFrame] = None,
+        view_types: Sequence[ViewType] = (),
+    ) -> RawStats:
         """Computes and restores raw statistics from the trace data.
 
         Calculates job time and total event count from the traces.
@@ -451,6 +456,8 @@ class Analyzer(abc.ABC):
 
         Args:
             traces: A DataFrame containing the I/O trace data.
+            view_types: The view types of the run. The read drops ignored files
+                before the stats only when they do not include the file name.
 
         Returns:
             A RawStats dictionary containing 'job_time', 'time_granularity',
@@ -464,7 +471,7 @@ class Analyzer(abc.ABC):
         unique_host_count = self.get_unique_host_count(traces)
         unique_process_count = self.get_unique_process_count(traces)
         raw_stats_data = self.restore_extra_data(
-            name=self.get_stats_checkpoint_name(),
+            name=self.get_stats_checkpoint_name(view_types),
             fallback=lambda: dict(
                 job_time=job_time,
                 time_granularity=self.time_granularity,
@@ -764,7 +771,7 @@ class Analyzer(abc.ABC):
             The view, indexed by `view_type`.
         """
         return self.restore_view(
-            name=self.get_checkpoint_name(CHECKPOINT_VIEW, str(layer), *list(view_key)),
+            name=self.get_checkpoint_name(CHECKPOINT_VIEW, str(layer), *view_key, view_types=view_types),
             fallback=lambda: self._compute_view(
                 layer=layer,
                 records=records,
@@ -775,23 +782,27 @@ class Analyzer(abc.ABC):
             write_to_disk=CHECKPOINT_VIEWS,
         )
 
-    def get_checkpoint_name(self, *args) -> str:
-        """Generates a standardized name for a checkpoint.
+    def _checkpoint_settings(self) -> Dict[str, Any]:
+        """The settings that change what a checkpoint holds, stored in its header."""
+        profile_granularity = self.profile_time_granularity
+        return {
+            "time_granularity": float(self.time_granularity),
+            "time_resolution": float(self.time_resolution),
+            "time_sliced": bool(self.time_sliced),
+            "profile_time_granularity": None if profile_granularity is None else float(profile_granularity),
+            "profile_distribution": self.profile_distribution,
+        }
 
-        Joins the provided arguments with underscores. If HASH_CHECKPOINT_NAMES
-        is True, it returns an MD5 hash of the name.
+    def get_checkpoint_name(self, *args: str, view_types: Sequence[ViewType] = ()) -> str:
+        """The name of a checkpoint: `args`, then a digest of all that identifies its content.
 
-        Args:
-            *args: String components to form the checkpoint name.
-
-        Returns:
-            A string representing the checkpoint name.
+        A view of one key depends on every view type of the run, since the main view it
+        groups has a row per combination of them. Pass them as `view_types` unless `args`
+        already names them.
         """
-        args = list(args) + [str(int(self.time_granularity))]
-        checkpoint_name = "_".join((*args, FORMAT_TAG))
-        if HASH_CHECKPOINT_NAMES:
-            return hashlib.md5(checkpoint_name.encode("utf-8")).hexdigest()
-        return checkpoint_name
+        identity = json.dumps((FORMAT_TAG, args, sorted(view_types), self._checkpoint_settings()))
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        return "_".join((*args, digest))
 
     def get_checkpoint_path(self, name: str) -> str:
         """Constructs the full path for a given checkpoint name.
@@ -839,8 +850,8 @@ class Analyzer(abc.ABC):
         """
         return list(sorted(set(view_types).union({COL_PROC_NAME})))
 
-    def get_stats_checkpoint_name(self):
-        return self.get_checkpoint_name(CHECKPOINT_RAW_STATS)
+    def get_stats_checkpoint_name(self, view_types: Sequence[ViewType] = ()) -> str:
+        return self.get_checkpoint_name(CHECKPOINT_RAW_STATS, view_types=view_types)
 
     def get_time_boundary_layer(self):
         return list(self.preset.layer_defs)[0]
@@ -903,9 +914,9 @@ class Analyzer(abc.ABC):
     def has_checkpoint(self, name: str) -> bool:
         return os.path.exists(self.checkpoint_file(name))
 
-    def write_checkpoint(self, view: DataFrame, name: str) -> None:
-        """Write the frame `view` as checkpoint `name`."""
-        write_table(view, path=self.checkpoint_file(name), name=name)
+    def write_checkpoint(self, view: DataFrame, name: str, **meta: Any) -> None:
+        """Write the frame `view` as checkpoint `name`, with the settings and `meta` in its header."""
+        write_table(view, path=self.checkpoint_file(name), name=name, meta={**self._checkpoint_settings(), **meta})
 
     def read_checkpoint(self, name: str) -> DataFrame:
         """Read checkpoint `name` with its dtypes and index restored."""
@@ -948,10 +959,10 @@ class Analyzer(abc.ABC):
                 return json.load(f)
         return fallback()
 
-    def restore_flat_views(self, view_keys: List[ViewKey]) -> Dict[ViewKey, DataFrame]:
+    def restore_flat_views(self, view_keys: List[ViewKey], view_types: List[ViewType]) -> Dict[ViewKey, DataFrame]:
         restored_flat_views = {}
         for view_key in view_keys:
-            flat_view_checkpoint_name = self.get_checkpoint_name(CHECKPOINT_FLAT_VIEW, *list(view_key))
+            flat_view_checkpoint_name = self.get_checkpoint_name(CHECKPOINT_FLAT_VIEW, *view_key, view_types=view_types)
             if self.has_checkpoint(name=flat_view_checkpoint_name):
                 restored_flat_views[view_key] = self.read_checkpoint(flat_view_checkpoint_name)
         return restored_flat_views
@@ -1005,12 +1016,17 @@ class Analyzer(abc.ABC):
         with open(data_path, "w") as f:
             return json.dump(data, f)
 
-    def store_flat_views(self, flat_views: Dict[ViewKey, DataFrame]) -> None:
+    def store_flat_views(self, flat_views: Dict[ViewKey, DataFrame], view_types: List[ViewType]) -> None:
         for view_key in flat_views:
-            flat_view_checkpoint_name = self.get_checkpoint_name(CHECKPOINT_FLAT_VIEW, *list(view_key))
+            flat_view_checkpoint_name = self.get_checkpoint_name(CHECKPOINT_FLAT_VIEW, *view_key, view_types=view_types)
             if self.has_checkpoint(name=flat_view_checkpoint_name):
                 continue
-            self.write_checkpoint(flat_views[view_key], flat_view_checkpoint_name)
+            self.write_checkpoint(
+                flat_views[view_key],
+                flat_view_checkpoint_name,
+                view_key=list(view_key),
+                view_types=sorted(view_types),
+            )
 
     @staticmethod
     def view_permutations(view_types: List[ViewType]):
@@ -1137,7 +1153,7 @@ class Analyzer(abc.ABC):
         checkpointed_flat_views = {}
         if self.checkpoint:
             with log_block("restore_flat_view_checkpoints"):
-                checkpointed_flat_views.update(self.restore_flat_views(view_keys=list(view_keys)))
+                checkpointed_flat_views.update(self.restore_flat_views(list(view_keys), view_types=proc_view_types))
 
         # Process views to create flat views
         with console_block("Process views"):
@@ -1185,7 +1201,7 @@ class Analyzer(abc.ABC):
         # Checkpoint flat views if enabled
         if self.checkpoint:
             with log_block("write_flat_view_checkpoints"):
-                self.store_flat_views(flat_views=flat_views)
+                self.store_flat_views(flat_views, view_types=proc_view_types)
 
         # Evaluate analysis facts over the flat views (no-op {} unless facts.enabled),
         # then gate the flat views by emit_flat_views. Facts-off leaves both untouched.
