@@ -9,10 +9,12 @@ from functools import partial
 from typing import TYPE_CHECKING, TypedDict
 
 from dftracer.utils import DataFrame, Series
+from dftracer.utils import col as column
 from dftracer.utils.trace import IndexRecords
 
 from .analysis_utils import floor_divide, frame_nbytes
 from .cluster import gather_within_budget
+from .trace_index import CALL_COUNT_ARG
 from .trace_rules import drop_matching_files
 
 if TYPE_CHECKING:
@@ -50,6 +52,10 @@ _TYPED_GROUP_KEYS = (
     "io_cat",
 )
 _TYPED_AGGS = _VIEW_METRIC_AGGS + ("min:offset", "max:offset")
+
+CALL_COUNT_KEY = f"arg:{CALL_COUNT_ARG}"
+"""The group key that `split_records` needs in an index records read."""
+_METRIC_PREFIXES = ("sum_", "sumsq_", "min_", "max_")
 
 
 def typed_group_keys(file_buckets: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -108,6 +114,42 @@ def proc_names(df: DataFrame, host_hash: str) -> Series:
 def compose_proc_name(df: DataFrame) -> Series:
     """The proc name of each event row, from `host_name` or the event host hash `hhash`."""
     return proc_names(df, "hhash")
+
+
+def merge_profiles(df: DataFrame) -> DataFrame:
+    """The profile rows of an index read with one row per group key, whatever their `CALL_COUNT_KEY`.
+
+    Counts and sums add up. A sum of squares is null when any row lacks it: the row
+    then holds only the totals of several calls, and the sum of the others would be too low.
+    """
+    metrics = [c for c in df.columns if c == "count" or c.startswith(_METRIC_PREFIXES)]
+    keys = [c for c in df.columns if c not in metrics and c != CALL_COUNT_ARG]
+    squares = [c for c in metrics if c.startswith("sumsq_")]
+    aggs = {c: getattr(column(c), c[:3] if c.startswith(("min_", "max_")) else "sum")() for c in metrics}
+    aggs.update({f"__known_{c}": column(c).count() for c in squares})
+    aggs["__rows"] = column("count").count()
+    out = df.group_by(keys, dropna=False).agg(**aggs)
+    out = out.with_columns(**{c: out[c].where(out[f"__known_{c}"] == out["__rows"]) for c in squares})
+    return out.select(*keys, *metrics)
+
+
+def split_records(records: IndexRecords) -> tuple[DataFrame, DataFrame | None]:
+    """The complete events of a read grouped by `CALL_COUNT_KEY`, and its profiles or None.
+
+    The profiles are DFTracer's aggregated records (``ph=3``), which the index returns
+    in one family with the events, and the profile counters (``ph=2``).
+    """
+    events, counters = records.regular, records.aggregated
+    parts = [counters] if counters.num_rows else []
+    if CALL_COUNT_ARG in events.columns:
+        # An event has no such arg, so its key is empty.
+        is_event = events[CALL_COUNT_ARG].fillna("") == ""
+        aggregated = events.filter(~is_event)
+        events = events.filter(is_event).drop(columns=[CALL_COUNT_ARG])
+        if aggregated.num_rows:
+            parts.append(aggregated)
+    profiles = concat_frames(parts)
+    return events, None if profiles is None else merge_profiles(profiles)
 
 
 def _typed_event_frame(
@@ -194,12 +236,15 @@ def _records_to_frames(
     bucket_us: int,
     drop_file_patterns: tuple[str, ...],
 ) -> dict[str, DataFrame | None]:
-    events = _typed_event_frame(records.regular, time_resolution, bucket_us, False)
+    """The frames of one worker. The profiles keep the columns of the index until
+    `_build_read_frames` has merged them with those of the other workers."""
+    regular, profiles = split_records(records)
+    events = _typed_event_frame(regular, time_resolution, bucket_us, False)
     if events is not None:
         events = drop_matching_files(events, drop_file_patterns)
     return {
         "events": events if events is not None and events.num_rows else None,
-        "profiles": _typed_event_frame(records.aggregated, time_resolution, bucket_us, True),
+        "profiles": profiles,
         "system": records.counters if records.counters.num_rows else None,
     }
 
@@ -245,12 +290,15 @@ def _build_read_frames(
     def _parts(key: str) -> list[DataFrame]:
         return [r[key] for r in results if r and r.get(key) is not None and r[key].num_rows]
 
+    bucket_us = int(time_granularity * time_resolution)
     events = concat_frames(_parts("events"))
     raw_prof = concat_frames(_parts("profiles"))
+    if raw_prof is not None:
+        # The workers shard by all group keys, so the call counts of one profile key can be on several.
+        raw_prof = _typed_event_frame(merge_profiles(raw_prof), time_resolution, bucket_us, True)
 
     buckets = [int(f["time_bucket"].min()) for f in (events, raw_prof) if f is not None and "time_bucket" in f.columns]
     origin = min(buckets) if buckets else None
-    bucket_us = int(time_granularity * time_resolution)
 
     def _relativize(f: DataFrame) -> None:
         if origin is None:
@@ -326,7 +374,7 @@ def submit_typed_read(run: TraceRun, settings: ReadSettings) -> list[Future[dict
     "Reading traces" phase for a `ProgressAggregator`.
     """
     bucket_us = int(settings.time_granularity * settings.time_resolution)
-    view = run.viewer().group_by(*settings.group_keys).time_bucket(bucket_us).agg(*_TYPED_AGGS)
+    view = run.viewer().group_by(*settings.group_keys, CALL_COUNT_KEY).time_bucket(bucket_us).agg(*_TYPED_AGGS)
     to_frames = partial(
         _records_to_frames,
         time_resolution=settings.time_resolution,

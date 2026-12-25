@@ -55,7 +55,7 @@ def test_workers_return_library_frames(tmp_path):
     from dftracer.analyzer.trace_index import TraceRun
     from dftracer.analyzer.typed_read import ReadSettings, submit_typed_read
     from dftracer.utils import DataFrame
-    from dftracer.utils.index import AggregationConfig
+    from dftracer.analyzer.trace_index import aggregation_config
 
     files = [str(tmp_path / f"t{k}.pfw.gz") for k in range(2)]
     for p in files:
@@ -64,7 +64,7 @@ def test_workers_return_library_frames(tmp_path):
     with dftu_utils.Indexer(
         files=files,
         index_dir=idx,
-        aggregation_config=AggregationConfig(time_interval_ms=100000),
+        aggregation_config=aggregation_config(100000),
     ) as ix:
         ix.ensure()
 
@@ -87,7 +87,7 @@ def test_read_maps_all_three_to_dfanalyzer_schema(tmp_path):
     pytest.importorskip("pyarrow")
     import gzip
 
-    from dftracer.utils.index import AggregationConfig
+    from dftracer.analyzer.trace_index import aggregation_config
 
     p = str(tmp_path / "t.pfw.gz")
     with gzip.open(p, "wt") as f:
@@ -110,7 +110,7 @@ def test_read_maps_all_three_to_dfanalyzer_schema(tmp_path):
     with dftu_utils.Indexer(
         files=[p],
         index_dir=idx,
-        aggregation_config=AggregationConfig(time_interval_ms=100000),
+        aggregation_config=aggregation_config(100000),
     ) as ix:
         ix.ensure()
 
@@ -134,7 +134,7 @@ def test_read_distributed_matches_single_node(tmp_path):
     import gzip
 
     from dask.distributed import Client, LocalCluster
-    from dftracer.utils.index import AggregationConfig
+    from dftracer.analyzer.trace_index import aggregation_config
 
     p = str(tmp_path / "t.pfw.gz")
     with gzip.open(p, "wt") as f:
@@ -152,7 +152,7 @@ def test_read_distributed_matches_single_node(tmp_path):
     with dftu_utils.Indexer(
         files=[p],
         index_dir=idx,
-        aggregation_config=AggregationConfig(time_interval_ms=100000),
+        aggregation_config=aggregation_config(100000),
     ) as ix:
         ix.ensure()
 
@@ -177,7 +177,7 @@ def test_read_folds_files_into_buckets(tmp_path):
     (empty) that dfanalyzer's dask meta declares."""
     pytest.importorskip("pyarrow")
     from dftracer.analyzer.typed_read import typed_group_keys
-    from dftracer.utils.index import AggregationConfig
+    from dftracer.analyzer.trace_index import aggregation_config
 
     n_files = 8
     p = str(tmp_path / "t.pfw.gz")
@@ -194,7 +194,7 @@ def test_read_folds_files_into_buckets(tmp_path):
     with dftu_utils.Indexer(
         files=[p],
         index_dir=idx,
-        aggregation_config=AggregationConfig(time_interval_ms=100000),
+        aggregation_config=aggregation_config(100000),
     ) as ix:
         ix.ensure()
 
@@ -223,16 +223,14 @@ def test_profile_on_a_bucket_boundary_keeps_its_bucket(tmp_path):
     pytest.importorskip("pyarrow")
     import gzip
 
-    from dftracer.utils.index import AggregationConfig
+    from dftracer.analyzer.trace_index import aggregation_config
 
     p = str(tmp_path / "t.pfw.gz")
     with gzip.open(p, "wt") as f:
         f.write('{"ph":"X","name":"read","cat":"POSIX","pid":1,"tid":1,"ts":1000,"dur":10}\n')
         f.write('{"ph":"C","name":"train","cat":"app","pid":1,"tid":1,"ts":5000000,"dur":5,"args":{"count":1}}\n')
     idx = str(tmp_path / "idx")
-    with dftu_utils.Indexer(
-        files=[p], index_dir=idx, aggregation_config=AggregationConfig(time_interval_ms=5000)
-    ) as ix:
+    with dftu_utils.Indexer(files=[p], index_dir=idx, aggregation_config=aggregation_config(5000)) as ix:
         ix.ensure()
     prof = _read([p], idx, time_granularity=5.0, profile_time_granularity=5.0)["profiles"]
     assert prof["func_name"].tolist() == ["train"]
@@ -248,9 +246,9 @@ if sys.argv[3] == "block":
 
 from dftracer.analyzer.cluster import NullClient
 from dftracer.analyzer.trace_hlm import HLMConfig, hlm
-from dftracer.analyzer.trace_index import TraceRun
+from dftracer.analyzer.trace_index import TraceRun, aggregation_config
 from dftracer.analyzer.typed_read import ReadSettings, read_frames
-from dftracer.utils.index import AggregationConfig, Indexer
+from dftracer.utils.index import Indexer
 
 path, idx = sys.argv[1], sys.argv[2]
 with gzip.open(path, "wt") as f:
@@ -263,7 +261,7 @@ with gzip.open(path, "wt") as f:
     for i in range(4):
         f.write(json.dumps({"ph": "C", "name": "cpu", "cat": "sys", "pid": 0, "tid": 0,
                             "ts": 3000 + i, "args": {"user_pct": 40 + i}}) + "\n")
-with Indexer(files=[path], index_dir=idx, aggregation_config=AggregationConfig(time_interval_ms=100000)) as ix:
+with Indexer(files=[path], index_dir=idx, aggregation_config=aggregation_config(100000)) as ix:
     ix.ensure()
 run = TraceRun((path,), idx, NullClient())
 frames = read_frames(run, ReadSettings(time_granularity=100.0))
