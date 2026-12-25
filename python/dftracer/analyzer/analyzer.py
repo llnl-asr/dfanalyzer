@@ -378,7 +378,7 @@ class Analyzer(abc.ABC):
                     )
                     read_result.profiles = profiles
             with log_block("read_stats"):
-                raw_stats = self.read_stats(traces=traces, profiles=profiles)
+                raw_stats = self.read_stats(traces=traces, profiles=profiles, view_types=proc_view_types)
             with log_block("postread_trace"):
                 traces = self.postread_trace(traces=traces, view_types=proc_view_types)
             if getattr(self.preset, "auto_layers_by_category", False):
@@ -442,7 +442,12 @@ class Analyzer(abc.ABC):
         # Return result
         return result
 
-    def read_stats(self, traces: DataFrame, profiles: Optional[DataFrame] = None) -> RawStats:
+    def read_stats(
+        self,
+        traces: DataFrame,
+        profiles: Optional[DataFrame] = None,
+        view_types: Sequence[ViewType] = (),
+    ) -> RawStats:
         """Computes and restores raw statistics from the trace data.
 
         Calculates job time and total event count from the traces.
@@ -451,6 +456,8 @@ class Analyzer(abc.ABC):
 
         Args:
             traces: A DataFrame containing the I/O trace data.
+            view_types: The view types of the run. The read drops ignored files
+                before the stats only when they do not include the file name.
 
         Returns:
             A RawStats dictionary containing 'job_time', 'time_granularity',
@@ -464,7 +471,7 @@ class Analyzer(abc.ABC):
         unique_host_count = self.get_unique_host_count(traces)
         unique_process_count = self.get_unique_process_count(traces)
         raw_stats_data = self.restore_extra_data(
-            name=self.get_stats_checkpoint_name(),
+            name=self.get_stats_checkpoint_name(view_types),
             fallback=lambda: dict(
                 job_time=job_time,
                 time_granularity=self.time_granularity,
@@ -843,8 +850,8 @@ class Analyzer(abc.ABC):
         """
         return list(sorted(set(view_types).union({COL_PROC_NAME})))
 
-    def get_stats_checkpoint_name(self):
-        return self.get_checkpoint_name(CHECKPOINT_RAW_STATS)
+    def get_stats_checkpoint_name(self, view_types: Sequence[ViewType] = ()) -> str:
+        return self.get_checkpoint_name(CHECKPOINT_RAW_STATS, view_types=view_types)
 
     def get_time_boundary_layer(self):
         return list(self.preset.layer_defs)[0]

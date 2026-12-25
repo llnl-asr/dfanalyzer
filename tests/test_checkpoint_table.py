@@ -164,6 +164,7 @@ def _analyzer(tmp_path):
     analyzer.time_sliced = False
     analyzer.profile_time_granularity = 5
     analyzer.profile_distribution = "uniform"
+    analyzer.assign_epochs = False
     return analyzer
 
 
@@ -194,6 +195,7 @@ def test_a_checkpoint_with_an_old_name_is_recomputed(tmp_path, old_name):
         ("time_sliced", (False, True)),
         ("profile_time_granularity", (5, 2.5, None)),
         ("profile_distribution", ("uniform", "weighted")),
+        ("assign_epochs", (False, True)),
     ],
 )
 def test_a_checkpoint_name_changes_with_each_setting(tmp_path, setting, values):
@@ -233,6 +235,7 @@ def test_a_flat_view_checkpoint_describes_itself(tmp_path):
         "time_sliced": False,
         "profile_time_granularity": 5,
         "profile_distribution": "uniform",
+        "assign_epochs": False,
     }
 
 
