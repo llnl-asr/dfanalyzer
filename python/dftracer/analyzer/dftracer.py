@@ -103,7 +103,12 @@ class DFTracerAnalyzer(Analyzer):
         self.trace_groups = list(trace_groups) if trace_groups else None
 
     def _checkpoint_settings(self):
-        return {**super()._checkpoint_settings(), "assign_epochs": bool(self.assign_epochs)}
+        return {
+            **super()._checkpoint_settings(),
+            "assign_epochs": bool(self.assign_epochs),
+            # Checkpoints without this setting count an aggregated record as one call with no time.
+            "aggregated_records": "calls",
+        }
 
     def _index_client(self) -> Client | None:
         """The client to build the index on, or None to build it in this process."""

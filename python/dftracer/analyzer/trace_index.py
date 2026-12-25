@@ -77,14 +77,25 @@ def _index_dir_for(trace_path: str) -> str:
     return os.path.join(os.path.dirname(trace_path) or ".", ".dftindex")
 
 
+CALL_COUNT_ARG = "dft_cnt"
+"""The arg in which a DFTracer aggregated record (``ph=3``) stores its number of calls. No other event has it."""
+
+
 def aggregation_config(time_interval_ms: float | str, group_by_file: bool = True) -> AggregationConfig:
     """The one aggregation config of a run.
 
     The index root holds one aggregation config and rebuilds its tier when an
     open asks for another, so every open of a run must pass this one.
-    DFAnalyzer reads no index percentiles, so the tier skips them.
+    DFAnalyzer reads no index percentiles, so the tier skips them. The tier keeps
+    `CALL_COUNT_ARG` as a group key, because an index read returns the aggregated
+    records in one family with the complete events, and only this arg tells them apart.
     """
-    return AggregationConfig(time_interval_ms=time_interval_ms, compute_percentiles=False, group_by_file=group_by_file)
+    return AggregationConfig(
+        time_interval_ms=time_interval_ms,
+        compute_percentiles=False,
+        group_by_file=group_by_file,
+        group_keys=[CALL_COUNT_ARG],
+    )
 
 
 def active_client() -> Client | None:

@@ -10,7 +10,7 @@ from dftracer.utils import DataFrame, Series
 from .analysis_utils import floor_divide
 from .trace_index import TraceRun
 from .trace_rules import TraceRules, apply_cat_suffix, drop_matching_files
-from .typed_read import compose_proc_name, concat_frames
+from .typed_read import CALL_COUNT_KEY, compose_proc_name, concat_frames, merge_profiles, split_records
 
 # file_name is the DFAnalyzer full path, so it maps to file_path.
 _HLM_DIM_TO_KEY = {
@@ -71,11 +71,11 @@ def hlm(run: TraceRun, view_types: Sequence[str], cfg: HLMConfig, *, profiles: b
     and is gathered here.
     """
     vts = list(view_types)
-    df = _hlm_frame(run, vts, cfg, "aggregated" if profiles else "regular")
+    df = _hlm_frame(run, vts, cfg, profiles)
     return _to_hlm(df, vts, cfg)
 
 
-def _hlm_frame(run: TraceRun, vts: list[str], cfg: HLMConfig, family: str) -> DataFrame | None:
+def _hlm_frame(run: TraceRun, vts: list[str], cfg: HLMConfig, profiles: bool) -> DataFrame | None:
     temporal = "time_range" in vts
     bucket_us = int(cfg.time_granularity * cfg.time_resolution)
 
@@ -93,20 +93,24 @@ def _hlm_frame(run: TraceRun, vts: list[str], cfg: HLMConfig, family: str) -> Da
     aggs: list[str] = list(_HLM_METRIC_AGGS)
 
     viewer = run.viewer()
-    v = viewer.phase("events") if family == "regular" else viewer
+    # An index records read takes no phase, so the profiles are told apart by their call count.
+    v = viewer if profiles else viewer.phase("events")
+    if profiles:
+        keys.append(CALL_COUNT_KEY)
     pred = _ignored_func_predicate(cfg.rules)
     if pred:
         v = v.filter(pred)
     agg_view = v.group_by(*keys)
     if temporal:
         agg_view = agg_view.time_bucket(bucket_us)
-    if family == "regular":
+    if not profiles:
         df = agg_view.agg(*aggs).collect()
     else:
         parts = run.client.gather(agg_view.agg(*aggs).index_record_futures(native=True))
-        df = concat_frames([getattr(p, family) for p in parts])
-        if df is None:
+        found = [p for _, p in map(split_records, parts) if p is not None]
+        if not found:
             return None
+        df = merge_profiles(concat_frames(found))
 
     # file_path is resolved only after the aggregation. The drop matches a full path and a folded one.
     return drop_matching_files(df, cfg.rules.ignored_file_patterns, "file_path")
