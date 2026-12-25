@@ -185,10 +185,11 @@ def test_a_merged_sum_of_squares_is_null_when_a_row_lacks_it():
     assert merged["open"] == {"name": "open", "count": 2, "sum_dur": 5, "sumsq_dur": 13.0, "min_dur": 2, "max_dur": 3}
 
 
-def test_checkpoints_from_before_the_call_counts_are_not_reused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old", [{}, {"aggregated_records": "calls"}], ids=["no_calls", "calls_dropped_by_reconcile"])
+def test_checkpoints_with_older_call_counts_are_not_reused(tmp_path, monkeypatch, old):
     analyzer = make_analyzer(tmp_path=tmp_path, time_granularity=1)
     name = analyzer.get_profile_hlm_checkpoint_name(["time_range"])
     settings = DFTracerAnalyzer._checkpoint_settings(analyzer)
-    settings.pop("aggregated_records")
-    monkeypatch.setattr(DFTracerAnalyzer, "_checkpoint_settings", lambda self: settings)
+    del settings["aggregated_records"]
+    monkeypatch.setattr(DFTracerAnalyzer, "_checkpoint_settings", lambda self: {**settings, **old})
     assert analyzer.get_profile_hlm_checkpoint_name(["time_range"]) != name
