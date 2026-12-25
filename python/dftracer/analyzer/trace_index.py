@@ -92,7 +92,8 @@ def aggregation_config(time_interval_ms: float | str, group_by_file: bool = True
     The tier keeps `CALL_COUNT_ARGS` as group keys. This is a workaround that makes the
     index larger: dftracer-utils stores which records are aggregated, but an index read
     returns them in `IndexRecords.regular` together with the complete events, and only
-    these args tell them apart. Remove the keys once it returns them separately.
+    these args tell them apart. Remove the keys once it returns them separately:
+    https://github.com/llnl-asr/dftracer-utils/issues/243
     """
     return AggregationConfig(
         time_interval_ms=time_interval_ms,
