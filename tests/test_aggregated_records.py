@@ -117,8 +117,8 @@ def test_analysis_reports_the_calls_and_time_of_aggregated_records(trace, tmp_pa
     result = analyzer.analyze_trace(trace_path=trace, view_types=["proc_name", "time_range"])
 
     assert _by_func(seen["profile"]) == PROFILES
-    # Reconcile keeps the traced writes and leaves out the aggregated ones of the same key.
-    assert _by_func(seen["hlm"]) == {**PROFILES, "write": (2, 100e-6, 400)}
+    # The traced and the aggregated writes share a key and are different calls.
+    assert _by_func(seen["hlm"]) == {**PROFILES, "write": (5, 190e-6, 424)}
     assert result.raw_stats.trace_event_count == 2
     assert result.raw_stats.profile_event_count == 15
     # Totals have no spread, so no view may claim one.

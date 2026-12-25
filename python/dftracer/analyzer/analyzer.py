@@ -1367,10 +1367,7 @@ class Analyzer(abc.ABC):
         layer: Optional[Layer] = None,
     ) -> DataFrame:
         hlm, overlap_count = reconcile(trace_hlm, profile_hlm, view_types)
-        if overlap_count > 0:
-            logger.warning("Hybrid reconcile found overlapping HLM keys", layer=layer, overlap_count=overlap_count)
-        else:
-            logger.info("Hybrid reconcile found no overlapping HLM keys", layer=layer, overlap_count=overlap_count)
+        logger.info("Hybrid reconcile added the profiles to the trace HLM", layer=layer, shared_keys=overlap_count)
         return hlm
 
     def _compute_main_view(

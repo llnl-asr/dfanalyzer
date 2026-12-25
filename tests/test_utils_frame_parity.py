@@ -690,17 +690,15 @@ HLM_KEYS = ["proc_name", "time_range", "cat", "io_cat", "acc_pat", "func_name"]
 
 
 def _pandas_reconcile(trace_hlm: pd.DataFrame, profile_hlm: pd.DataFrame, view_types: list):
-    """`Analyzer._reconcile_hlm` as it ran on pandas frames."""
+    """`Analyzer._reconcile_hlm` on pandas frames."""
     keys = list(dict.fromkeys(view_types + ["cat", "io_cat", "acc_pat", "func_name"]))
     trace, profile = trace_hlm.reset_index(), profile_hlm.reset_index()
     for key in keys:
         if trace[key].dtype != profile[key].dtype:
             trace[key] = trace[key].astype(profile[key].dtype)
     present = trace[keys].drop_duplicates().assign(_trace_present=1)
-    profile = profile.merge(present, how="left", on=keys)
-    overlap = int(profile["_trace_present"].fillna(0).sum())
-    profile_only = profile[profile["_trace_present"].isna()].drop(columns=["_trace_present"])
-    combined = pd.concat([trace, profile_only], ignore_index=True)
+    overlap = int(profile.merge(present, how="left", on=keys)["_trace_present"].fillna(0).sum())
+    combined = pd.concat([trace, profile], ignore_index=True)
     bins = [c for c in combined.columns if "_bin_" in c]
     agg = {"time": "sum", "count": "sum", "size": "sum", **dict.fromkeys(bins, "sum")}
     hlm = combined.groupby(keys).agg(agg).replace(0, pd.NA)
@@ -748,11 +746,15 @@ def _assert_reconcile(trace: pd.DataFrame, profile: pd.DataFrame) -> None:
 
 
 @pytest.mark.smoke
-def test_reconcile_keeps_profile_rows_the_trace_lacks():
+def test_reconcile_sums_the_calls_of_both_sides():
     trace, profile = _rows(TRACE_ROWS), _rows(PROFILE_ROWS, bins=True)
     got, overlap = reconcile(as_frame(trace), as_frame(profile), VIEW_TYPES_PT)
     assert overlap == 1
     assert len(got) == 6
+    # The shared key has the trace row (1 s, 1 call, 10 bytes) and the profile row (5 s, 5 calls, 50 bytes).
+    rows = {(r["proc_name"], r["time_range"]): r for r in got.reset_index().to_dicts()}
+    shared = rows["a", 1]
+    assert (shared["time"], shared["count"], shared["size"], shared["size_bin_0_4k"]) == (6.0, 6, 60, 1)
     _assert_reconcile(trace, profile)
 
 

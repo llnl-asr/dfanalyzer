@@ -236,7 +236,7 @@ def test_a_flat_view_checkpoint_describes_itself(tmp_path):
         "profile_time_granularity": 5,
         "profile_distribution": "uniform",
         "assign_epochs": False,
-        "aggregated_records": "calls",
+        "aggregated_records": "all calls",
     }
 
 

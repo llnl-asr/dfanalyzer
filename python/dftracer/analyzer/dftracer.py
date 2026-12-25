@@ -106,8 +106,9 @@ class DFTracerAnalyzer(Analyzer):
         return {
             **super()._checkpoint_settings(),
             "assign_epochs": bool(self.assign_epochs),
-            # Checkpoints without this setting count an aggregated record as one call with no time.
-            "aggregated_records": "calls",
+            # Older checkpoints count an aggregated record as one call with no time, or leave out
+            # the records whose key also has events.
+            "aggregated_records": "all calls",
         }
 
     def _index_client(self) -> Client | None:
