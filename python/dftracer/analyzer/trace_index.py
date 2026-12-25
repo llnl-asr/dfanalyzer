@@ -77,8 +77,9 @@ def _index_dir_for(trace_path: str) -> str:
     return os.path.join(os.path.dirname(trace_path) or ".", ".dftindex")
 
 
-CALL_COUNT_ARG = "dft_cnt"
-"""The arg in which a DFTracer aggregated record (``ph=3``) stores its number of calls. No other event has it."""
+CALL_COUNT_ARGS = ("dft_cnt", "dftu_cnt")
+"""The args in which an aggregated record (``ph=3``) stores its number of calls: the name that DFTracer
+writes, and the other name that dftracer-utils reads. Profile counters can have them too, complete events do not."""
 
 
 def aggregation_config(time_interval_ms: float | str, group_by_file: bool = True) -> AggregationConfig:
@@ -86,15 +87,19 @@ def aggregation_config(time_interval_ms: float | str, group_by_file: bool = True
 
     The index root holds one aggregation config and rebuilds its tier when an
     open asks for another, so every open of a run must pass this one.
-    DFAnalyzer reads no index percentiles, so the tier skips them. The tier keeps
-    `CALL_COUNT_ARG` as a group key, because an index read returns the aggregated
-    records in one family with the complete events, and only this arg tells them apart.
+    DFAnalyzer reads no index percentiles, so the tier skips them.
+
+    The tier keeps `CALL_COUNT_ARGS` as group keys. This is a workaround that makes the
+    index larger: dftracer-utils stores which records are aggregated, but an index read
+    returns them in `IndexRecords.regular` together with the complete events, and only
+    these args tell them apart. Remove the keys once it returns them separately:
+    https://github.com/llnl-asr/dftracer-utils/issues/243
     """
     return AggregationConfig(
         time_interval_ms=time_interval_ms,
         compute_percentiles=False,
         group_by_file=group_by_file,
-        group_keys=[CALL_COUNT_ARG],
+        group_keys=list(CALL_COUNT_ARGS),
     )
 
 

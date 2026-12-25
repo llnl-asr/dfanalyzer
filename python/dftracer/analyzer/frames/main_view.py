@@ -266,7 +266,10 @@ def reconcile(
     profile_hlm: DataFrame,
     view_types: Sequence[str],
 ) -> tuple[DataFrame, int]:
-    """The trace HLM plus the profile rows whose key it lacks, summed per key, indexed by the HLM keys.
+    """The trace HLM and the profile HLM summed per key, indexed by the HLM keys.
+
+    DFTracer writes each call either as an event or into an aggregated record, never
+    both, so the two sides of a key are different calls.
 
     Returns the reconciled HLM and how many profile rows share a key with the
     trace HLM. A column sums to missing when it adds to zero, and bin columns are int32.
@@ -297,10 +300,9 @@ def reconcile(
     t, p = native(trace), native(profile)
     present = t.select(*keys).drop_duplicates().with_columns(**{_TRACE_PRESENT: 1})
     joined = p.join(present, on=keys, how="left", nulls_equal=True)
-    seen = joined[_TRACE_PRESENT].is_not_null()
-    overlap = int(seen.sum()) if len(joined) else 0
+    overlap = int(joined[_TRACE_PRESENT].is_not_null().sum()) if len(joined) else 0
     # A diagonal concat gives a column one side lacks the type of the other side, as missing values.
-    combined = t.concat(joined.filter(~seen).drop(columns=[_TRACE_PRESENT]), how="diagonal").select(*cells)
+    combined = t.concat(p, how="diagonal").select(*cells)
     aggs = {c: col(c).sum() for c in sums}
     aggs.update(_unions(sets))
     frame = combined.group_by(keys).agg(**aggs).sort_values(keys)

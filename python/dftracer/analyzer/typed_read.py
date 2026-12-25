@@ -8,13 +8,14 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, TypedDict
 
+import structlog
 from dftracer.utils import DataFrame, Series
 from dftracer.utils import col as column
 from dftracer.utils.trace import IndexRecords
 
 from .analysis_utils import floor_divide, frame_nbytes
 from .cluster import gather_within_budget
-from .trace_index import CALL_COUNT_ARG
+from .trace_index import CALL_COUNT_ARGS
 from .trace_rules import drop_matching_files
 
 if TYPE_CHECKING:
@@ -53,9 +54,11 @@ _TYPED_GROUP_KEYS = (
 )
 _TYPED_AGGS = _VIEW_METRIC_AGGS + ("min:offset", "max:offset")
 
-CALL_COUNT_KEY = f"arg:{CALL_COUNT_ARG}"
-"""The group key that `split_records` needs in an index records read."""
+CALL_COUNT_KEYS = tuple(f"arg:{arg}" for arg in CALL_COUNT_ARGS)
+"""The group keys that `split_records` needs in an index records read."""
 _METRIC_PREFIXES = ("sum_", "sumsq_", "min_", "max_")
+
+logger = structlog.get_logger()
 
 
 def typed_group_keys(file_buckets: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -117,13 +120,13 @@ def compose_proc_name(df: DataFrame) -> Series:
 
 
 def merge_profiles(df: DataFrame) -> DataFrame:
-    """The profile rows of an index read with one row per group key, whatever their `CALL_COUNT_KEY`.
+    """The profile rows of an index read with one row per group key, whatever their `CALL_COUNT_KEYS`.
 
     Counts and sums add up. A sum of squares is null when any row lacks it: the row
     then holds only the totals of several calls, and the sum of the others would be too low.
     """
     metrics = [c for c in df.columns if c == "count" or c.startswith(_METRIC_PREFIXES)]
-    keys = [c for c in df.columns if c not in metrics and c != CALL_COUNT_ARG]
+    keys = [c for c in df.columns if c not in metrics and c not in CALL_COUNT_ARGS]
     squares = [c for c in metrics if c.startswith("sumsq_")]
     aggs = {c: getattr(column(c), c[:3] if c.startswith(("min_", "max_")) else "sum")() for c in metrics}
     aggs.update({f"__known_{c}": column(c).count() for c in squares})
@@ -133,19 +136,37 @@ def merge_profiles(df: DataFrame) -> DataFrame:
     return out.select(*keys, *metrics)
 
 
+def _is_aggregated(events: DataFrame) -> Series:
+    """True for each row of `IndexRecords.regular` with a call count. A complete event has none."""
+    found = Series([False] * events.num_rows, dtype="bool")
+    for arg in CALL_COUNT_ARGS:
+        if arg in events.columns:
+            found = found | (events[arg].fillna("") != "")
+    return found
+
+
+def _has_uncounted_records(records: IndexRecords) -> bool:
+    """Whether the read has aggregated records and none of them has a call count.
+
+    `split_records` takes such a record for an event. It cannot be seen here when
+    other aggregated records of the same read do have a call count.
+    """
+    return records.has_producer_aggregates and not _is_aggregated(records.regular).any()
+
+
 def split_records(records: IndexRecords) -> tuple[DataFrame, DataFrame | None]:
-    """The complete events of a read grouped by `CALL_COUNT_KEY`, and its profiles or None.
+    """The complete events of a read grouped by `CALL_COUNT_KEYS`, and its profiles or None.
 
     The profiles are DFTracer's aggregated records (``ph=3``), which the index returns
     in one family with the events, and the profile counters (``ph=2``).
     """
     events, counters = records.regular, records.aggregated
     parts = [counters] if counters.num_rows else []
-    if CALL_COUNT_ARG in events.columns:
-        # An event has no such arg, so its key is empty.
-        is_event = events[CALL_COUNT_ARG].fillna("") == ""
-        aggregated = events.filter(~is_event)
-        events = events.filter(is_event).drop(columns=[CALL_COUNT_ARG])
+    call_counts = [arg for arg in CALL_COUNT_ARGS if arg in events.columns]
+    if call_counts:
+        is_aggregated = _is_aggregated(events)
+        aggregated = events.filter(is_aggregated)
+        events = events.filter(~is_aggregated).drop(columns=call_counts)
         if aggregated.num_rows:
             parts.append(aggregated)
     profiles = concat_frames(parts)
@@ -230,12 +251,21 @@ def _typed_event_frame(
     return out
 
 
+class WorkerFrames(TypedDict):
+    """What one worker reads: its frames, and whether it has aggregated records without a call count."""
+
+    events: DataFrame | None
+    profiles: DataFrame | None
+    system: DataFrame | None
+    uncounted_records: bool
+
+
 def _records_to_frames(
     records: IndexRecords,
     time_resolution: float,
     bucket_us: int,
     drop_file_patterns: tuple[str, ...],
-) -> dict[str, DataFrame | None]:
+) -> WorkerFrames:
     """The frames of one worker. The profiles keep the columns of the index until
     `_build_read_frames` has merged them with those of the other workers."""
     regular, profiles = split_records(records)
@@ -246,6 +276,7 @@ def _records_to_frames(
         "events": events if events is not None and events.num_rows else None,
         "profiles": profiles,
         "system": records.counters if records.counters.num_rows else None,
+        "uncounted_records": _has_uncounted_records(records),
     }
 
 
@@ -272,7 +303,7 @@ def concat_frames(frames: list[DataFrame]) -> DataFrame | None:
 
 
 def _build_read_frames(
-    results: list[dict[str, DataFrame | None]],
+    results: list[WorkerFrames],
     profile_output_columns: Mapping[str, str],
     time_granularity: float,
     time_resolution: float,
@@ -289,6 +320,12 @@ def _build_read_frames(
 
     def _parts(key: str) -> list[DataFrame]:
         return [r[key] for r in results if r and r.get(key) is not None and r[key].num_rows]
+
+    if any(r and r.get("uncounted_records") for r in results):
+        logger.warning(
+            "Aggregated records without a call count: the raw stats count them as events, the views leave them out",
+            expected_args=CALL_COUNT_ARGS,
+        )
 
     bucket_us = int(time_granularity * time_resolution)
     events = concat_frames(_parts("events"))
@@ -365,7 +402,7 @@ def _coerce_profile_dtypes(
     return df
 
 
-def submit_typed_read(run: TraceRun, settings: ReadSettings) -> list[Future[dict[str, DataFrame | None]]]:
+def submit_typed_read(run: TraceRun, settings: ReadSettings) -> list[Future[WorkerFrames]]:
     """The read as one ungathered future per worker of `run`.
 
     The aggregation tier is index-wide, so each worker reads a disjoint shard
@@ -374,7 +411,7 @@ def submit_typed_read(run: TraceRun, settings: ReadSettings) -> list[Future[dict
     "Reading traces" phase for a `ProgressAggregator`.
     """
     bucket_us = int(settings.time_granularity * settings.time_resolution)
-    view = run.viewer().group_by(*settings.group_keys, CALL_COUNT_KEY).time_bucket(bucket_us).agg(*_TYPED_AGGS)
+    view = run.viewer().group_by(*settings.group_keys, *CALL_COUNT_KEYS).time_bucket(bucket_us).agg(*_TYPED_AGGS)
     to_frames = partial(
         _records_to_frames,
         time_resolution=settings.time_resolution,
@@ -384,8 +421,8 @@ def submit_typed_read(run: TraceRun, settings: ReadSettings) -> list[Future[dict
     return view.index_record_futures(to_frames, "Reading traces", native=True)
 
 
-def _frames_nbytes(results: list[dict[str, DataFrame | None]]) -> int:
-    return sum(frame_nbytes(f) for r in results if r for f in r.values() if f is not None)
+def _frames_nbytes(results: list[WorkerFrames]) -> int:
+    return sum(frame_nbytes(f) for r in results if r for f in r.values() if isinstance(f, DataFrame))
 
 
 def _on_disk_bytes(files: tuple[str, ...]) -> int:

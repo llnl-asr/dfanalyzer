@@ -13,6 +13,7 @@ from dftracer.analyzer.trace_index import TraceRun, aggregation_config
 from dftracer.analyzer.typed_read import ReadSettings, merge_profiles, read_frames
 from dftracer.utils import DataFrame
 from dftracer.utils.index import Indexer
+from structlog.testing import capture_logs
 
 from .test_hybrid_profiles import make_analyzer
 
@@ -39,12 +40,14 @@ EVENTS = [
     _event(3, "read", 2 * SECOND + 20, dft_cnt=1, dur=7, ret=12),
     # Another process, with calls that move no data. 5 calls, 50 us.
     _event(3, "close", 2 * SECOND, pid=2, dft_cnt=5, dur_sum=50, dur_min=10, dur_max=10),
+    # The other name of the call count. 6 calls, 60 us.
+    _event(3, "stat", 2 * SECOND, dftu_cnt=6, dur_sum=60, dur_min=10, dur_max=10),
     # The key of the traced writes. 3 calls, 90 us, 24 bytes.
     _event(
         3, "write", 1 * SECOND + 80, dft_cnt=3, dur_sum=90, dur_min=30, dur_max=30, ret_sum=24, ret_min=8, ret_max=8
     ),
 ]
-PROFILES = {"read": (7, 70e-6, 60), "close": (5, 50e-6, None), "write": (3, 90e-6, 24)}
+PROFILES = {"read": (7, 70e-6, 60), "close": (5, 50e-6, None), "stat": (6, 60e-6, None), "write": (3, 90e-6, 24)}
 
 
 def _write(path, events=EVENTS):
@@ -117,13 +120,47 @@ def test_analysis_reports_the_calls_and_time_of_aggregated_records(trace, tmp_pa
     result = analyzer.analyze_trace(trace_path=trace, view_types=["proc_name", "time_range"])
 
     assert _by_func(seen["profile"]) == PROFILES
-    # Reconcile keeps the traced writes and leaves out the aggregated ones of the same key.
-    assert _by_func(seen["hlm"]) == {**PROFILES, "write": (2, 100e-6, 400)}
+    # The traced and the aggregated writes share a key and are different calls.
+    assert _by_func(seen["hlm"]) == {**PROFILES, "write": (5, 190e-6, 424)}
     assert result.raw_stats.trace_event_count == 2
-    assert result.raw_stats.profile_event_count == 15
+    assert result.raw_stats.profile_event_count == 21
     # Totals have no spread, so no view may claim one.
     for views in result.flat_views.values():
         assert not [c for c in views.columns if c.endswith("_call_std")]
+
+
+def _analyze(tmp_path, events):
+    (tmp_path / "trace").mkdir()
+    analyzer = make_analyzer(tmp_path=tmp_path, time_granularity=1)
+    analyzer.dask_client = NullClient()
+    analyzer.profile_time_granularity = 1
+    trace = _write(tmp_path / "trace" / "t.pfw.gz", events)
+    return analyzer.analyze_trace(trace_path=trace, view_types=["proc_name", "time_range"])
+
+
+def test_views_count_the_traced_and_the_aggregated_calls_of_one_key(tmp_path):
+    """The trace of issue #94: one read of 150 us, and 1000 shorter ones in one record."""
+    totals = {"dft_cnt": 1000, "dur_sum": 50000, "dur_min": 10, "dur_max": 90}
+    sizes = {"ret_sum": 8000, "ret_min": 8, "ret_max": 8}
+    result = _analyze(
+        tmp_path,
+        [
+            *EVENTS[:2],
+            _event(1, "read", 1 * SECOND, event_dur=150, ret=100),
+            _event(3, "read", 1 * SECOND, **totals, **sizes),
+        ],
+    )
+    raw = result.raw_stats
+    assert (raw.trace_event_count, raw.profile_event_count) == (1, 1000)
+    (layer,) = result.layers
+    assert _by_func(result.get_hlm(layer)) == {"read": (1001, 50150e-6, 8100)}
+
+
+@pytest.mark.parametrize("args, warns", [({}, True), ({"dft_cnt": 4}, False), ({"dftu_cnt": 4}, False)])
+def test_a_read_warns_of_aggregated_records_without_a_call_count(tmp_path, args, warns):
+    with capture_logs() as logs:
+        _analyze(tmp_path, [*EVENTS[:3], _event(3, "read", 2 * SECOND, dur_sum=40, **args)])
+    assert any("without a call count" in e["event"] for e in logs) is warns
 
 
 def test_a_merged_sum_of_squares_is_null_when_a_row_lacks_it():
@@ -148,10 +185,11 @@ def test_a_merged_sum_of_squares_is_null_when_a_row_lacks_it():
     assert merged["open"] == {"name": "open", "count": 2, "sum_dur": 5, "sumsq_dur": 13.0, "min_dur": 2, "max_dur": 3}
 
 
-def test_checkpoints_from_before_the_call_counts_are_not_reused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old", [{}, {"aggregated_records": "calls"}], ids=["no_calls", "calls_dropped_by_reconcile"])
+def test_checkpoints_with_older_call_counts_are_not_reused(tmp_path, monkeypatch, old):
     analyzer = make_analyzer(tmp_path=tmp_path, time_granularity=1)
     name = analyzer.get_profile_hlm_checkpoint_name(["time_range"])
     settings = DFTracerAnalyzer._checkpoint_settings(analyzer)
-    settings.pop("aggregated_records")
-    monkeypatch.setattr(DFTracerAnalyzer, "_checkpoint_settings", lambda self: settings)
+    del settings["aggregated_records"]
+    monkeypatch.setattr(DFTracerAnalyzer, "_checkpoint_settings", lambda self: {**settings, **old})
     assert analyzer.get_profile_hlm_checkpoint_name(["time_range"]) != name
