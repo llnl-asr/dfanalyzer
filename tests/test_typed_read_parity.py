@@ -52,10 +52,9 @@ def test_workers_return_library_frames(tmp_path):
     """Each worker sends {events, profiles, system} as library frames (or None),
     so the driver concatenates them natively."""
     from dftracer.analyzer.cluster import NullClient
-    from dftracer.analyzer.trace_index import TraceRun
+    from dftracer.analyzer.trace_index import TraceRun, aggregation_config
     from dftracer.analyzer.typed_read import ReadSettings, submit_typed_read
     from dftracer.utils import DataFrame
-    from dftracer.analyzer.trace_index import aggregation_config
 
     files = [str(tmp_path / f"t{k}.pfw.gz") for k in range(2)]
     for p in files:
@@ -73,8 +72,8 @@ def test_workers_return_library_frames(tmp_path):
     # Granularity must match the tier's interval (100000 ms == 100 s): coarsening
     # only reads coarser than the stored bucket, never finer.
     (frames,) = client.gather(submit_typed_read(run, ReadSettings(time_granularity=100.0)))
-    assert set(frames) == {"events", "profiles", "system"}
-    assert all(f is None or isinstance(f, DataFrame) for f in frames.values())
+    assert set(frames) == {"events", "profiles", "system", "uncounted_records"}
+    assert all(f is None or isinstance(f, DataFrame) for k, f in frames.items() if k != "uncounted_records")
     ev = frames["events"]
     assert ev is not None
     assert {"cat", "func_name", "count", "time", "time_start"}.issubset(ev.columns)
@@ -176,8 +175,8 @@ def test_read_folds_files_into_buckets(tmp_path):
     additive metrics and the global extremes, and still emits the file columns
     (empty) that dfanalyzer's dask meta declares."""
     pytest.importorskip("pyarrow")
-    from dftracer.analyzer.typed_read import typed_group_keys
     from dftracer.analyzer.trace_index import aggregation_config
+    from dftracer.analyzer.typed_read import typed_group_keys
 
     n_files = 8
     p = str(tmp_path / "t.pfw.gz")

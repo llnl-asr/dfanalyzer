@@ -10,7 +10,7 @@ from dftracer.utils import DataFrame, Series
 from .analysis_utils import floor_divide
 from .trace_index import TraceRun
 from .trace_rules import TraceRules, apply_cat_suffix, drop_matching_files
-from .typed_read import CALL_COUNT_KEY, compose_proc_name, concat_frames, merge_profiles, split_records
+from .typed_read import CALL_COUNT_KEYS, compose_proc_name, concat_frames, merge_profiles, split_records
 
 # file_name is the DFAnalyzer full path, so it maps to file_path.
 _HLM_DIM_TO_KEY = {
@@ -96,7 +96,7 @@ def _hlm_frame(run: TraceRun, vts: list[str], cfg: HLMConfig, profiles: bool) ->
     # An index records read takes no phase, so the profiles are told apart by their call count.
     v = viewer if profiles else viewer.phase("events")
     if profiles:
-        keys.append(CALL_COUNT_KEY)
+        keys.extend(CALL_COUNT_KEYS)
     pred = _ignored_func_predicate(cfg.rules)
     if pred:
         v = v.filter(pred)
