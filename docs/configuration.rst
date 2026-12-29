@@ -275,6 +275,11 @@ fractions of its time.
    * - ``size_metrics``
      - Names in ``metrics`` that have a size too.
 
+   * - ``measured``
+     - ``false`` for a layer that only the diagnosis needs. It gets no metrics and needs no ``where``.
+   * - ``role``, ``title``, ``filter``, ``suggestion``
+     - For the diagnosis. See :ref:`export-layers`.
+
 Next to ``layers``, a preset can have ``discover_layers``, ``logical_views`` and ``additional_metrics``.
 ``Preset`` in ``dftracer.analyzer.presets`` describes them.
 
@@ -283,6 +288,58 @@ For one change you need no file. This changes a layer of the preset that is pick
 .. code-block:: bash
 
    dfanalyzer path/to/traces --set 'preset.layers.reader.where=cat == "my_reader"'
+
+.. _export-layers:
+
+Layers for the diagnosis
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+DFDiagnoser ranks what costs a run its time, straight from the trace. It has a short list of layers for
+AI training. To diagnose with the layers of a preset instead, write them next to the traces first:
+
+.. code-block:: bash
+
+   dfanalyzer path/to/traces --export-layers
+   dfdiagnoser-bottlenecks path/to/traces
+
+The first command analyzes nothing. It writes ``path/to/traces/.dftracer/layers.pfw.gz``, with one row for
+each layer that has a ``role``. Of the packaged presets, only ``ai`` has them. These fields describe such a layer:
+
+.. list-table::
+   :widths: 20 80
+   :header-rows: 1
+
+   * - Field of a layer
+     - Meaning
+   * - ``role``
+     - ``run`` for the part of the run to judge, ``step`` for one step of it, ``compute`` for the useful work,
+       ``blocking`` for what stops the application, and ``background`` for work that only matters while the
+       layer above it is blocking. A preset needs one ``run`` and one ``compute`` layer.
+   * - ``title``
+     - What to call a problem in this layer.
+   * - ``filter``
+     - The events of the layer, as a dftracer-utils filter on the trace. It uses the names in the trace,
+       such as ``name`` and ``cat == "POSIX"``. When you change ``where`` in a preset that extends another,
+       check whether ``filter`` has to change too.
+   * - ``suggestion``
+     - What to try when the layer costs time. Optional.
+
+For example, this preset also reports the time that training stops to load validation samples:
+
+.. code-block:: yaml
+
+   # my_app.yaml
+   extends: ai
+   layers:
+     validation:
+       measured: false
+       role: blocking
+       title: Validation loads its own data
+       filter: 'name == "item" and cat == "data" and args.level == 4'
+
+.. code-block:: bash
+
+   dfanalyzer path/to/traces --preset ./my_app.yaml --export-layers
 
 Output Configuration
 --------------------

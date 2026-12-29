@@ -1104,12 +1104,12 @@ def test_main_view_with_more_conditions_than_int64_bits_matches_pandas():
 
 
 def _layer_args(preset, proc_based: bool) -> dict:
-    layers = list(preset.layers)
+    layers = list(preset.measured_layers)
     return {
         "layers": layers,
-        "layer_deps": {name: layer.parent for name, layer in preset.layers.items()},
-        "async_layers": [name for name, layer in preset.layers.items() if layer.is_async],
-        "derived_metrics": {name: layer.all_metrics for name, layer in preset.layers.items()},
+        "layer_deps": {name: layer.parent for name, layer in preset.measured_layers.items()},
+        "async_layers": [name for name, layer in preset.measured_layers.items() if layer.is_async],
+        "derived_metrics": {name: layer.all_metrics for name, layer in preset.measured_layers.items()},
         "time_boundary_layer": layers[0],
         "is_view_process_based": proc_based,
     }

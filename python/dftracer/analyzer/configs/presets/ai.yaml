@@ -5,19 +5,61 @@ layers:
     where: 'func_name == "ai_root"'
   training:
     where: 'cat == "pipeline" & func_name == "train"'
+    role: run
+    title: Training
+    filter: 'name == "train" and cat == "pipeline"'
   epoch:
     where: 'cat == "pipeline" & func_name.str.startswith("epoch")'
   compute:
     where: 'cat == "compute"'
+    role: compute
+    title: Computing
+    # Without `forward` and `backward`, which run inside `compute`.
+    filter: 'name == "compute" and cat == "compute"'
   fetch_data:
     where: 'func_name == "fetch.iter"'
+    role: blocking
+    title: Training waits for data
+    filter: 'name == "fetch.iter"'
+  checkpoint:
+    role: blocking
+    title: Saving checkpoints
+    filter: '(name == "capture" or name == "save_checkpoint") and cat == "checkpoint"'
+    suggestion: Save in the background, or less often.
   comm:
     parent: epoch
     where: 'cat == "comm"'
   device:
     parent: epoch
     where: 'cat == "device"'
+    role: blocking
+    title: Moving data to the GPU
+    filter: 'name == "transfer" and cat == "device"'
   data_loader:
     where: 'cat.isin(["data", "data_loader", "dataloader"])'
+    role: background
+    title: Loading samples
+    filter: 'name == "item" and cat == "data"'
   reader:
     where: 'cat == "reader" or func_name == "preprocess"'
+  reader_posix:
+    role: background
+    title: Reading files
+    filter: >-
+      cat == "POSIX" and (name == "read" or name == "pread" or name == "pread64" or name == "readv" or
+      name == "preadv" or name == "open" or name == "open64" or name == "openat" or name == "close" or
+      name == "lseek" or name == "lseek64" or name == "__xstat64" or name == "__fxstat64" or
+      name == "__lxstat64")
+  checkpoint_posix:
+    role: background
+    title: Writing files
+    filter: >-
+      cat == "POSIX" and (name == "write" or name == "pwrite" or name == "pwrite64" or name == "writev" or
+      name == "fsync")
+  step:
+    parent: epoch
+    measured: false
+    role: step
+    title: Training step
+    # One training step after its data arrived.
+    filter: 'name == "fetch.block"'

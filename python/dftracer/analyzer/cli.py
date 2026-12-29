@@ -19,7 +19,7 @@ from .config import (
 )
 from .hydra_compat import translate_override
 from .overrides import ConfigError, parse_setting
-from .presets import DETECT, Preset, preset_names, resolve_preset
+from .presets import DETECT, Preset, detect_preset, preset_names, resolve_preset
 from .utils.yaml_utils import load_yaml
 
 OUTPUT_FORMATS = ("console", "json", "csv", "sqlite", "file")
@@ -102,6 +102,15 @@ def _print_config(config: Config) -> None:
     print(format_config(config), end="")
 
 
+def _export_layers(config: Config, trace_path: str) -> str:
+    from .layer_export import export_layers
+
+    if not os.path.exists(trace_path):
+        raise ConfigError(f"trace folder does not exist: {trace_path}")
+    preset = resolve_preset(config.preset, lambda: detect_preset(trace_path, config.analyzer.trace_groups))
+    return export_layers(preset, trace_path)
+
+
 def main() -> None:
     parser = _parser("dfanalyzer", "Analyze the I/O of a DFTracer trace.", CLUSTERS)
     parser.add_argument("paths", nargs="*", metavar="PATH", help="folder of trace files (.pfw, .pfw.gz)")
@@ -116,6 +125,11 @@ def main() -> None:
     parser.add_argument("--time-granularity", metavar="SECONDS", help="width of a time range")
     parser.add_argument("--run-dir", metavar="DIR", help="folder for the log, config.yaml and checkpoints")
     parser.add_argument("--log-level", metavar="LEVEL", help="terminal log: trace, debug, info, warn, error or off")
+    parser.add_argument(
+        "--export-layers",
+        action="store_true",
+        help="write the layers of the preset next to the traces, for dfdiagnoser, and exit",
+    )
     parser.add_argument("--debug", action="store_true", help="log everything")
     parser.add_argument("--verbose", action="store_true", help="show more information")
     defaults = "\n".join(f"  {line}" for line in format_config(Config()).splitlines())
@@ -143,6 +157,9 @@ def main() -> None:
             raise ConfigError("the folder of trace files is required")
         if config.preset.extends != DETECT:
             resolve_preset(config.preset)  # report a bad preset before a cluster is started
+        if args.export_layers:
+            print(f"Wrote {_export_layers(config, config.trace_path)}")
+            return
     except ConfigError as e:
         parser.error(str(e))
 

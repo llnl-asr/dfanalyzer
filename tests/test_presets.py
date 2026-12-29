@@ -15,7 +15,7 @@ def test_packaged_presets():
     assert preset_names() == ["ai", "auto", "dlio", "posix"]
     dlio, ai = resolve(extends="dlio"), resolve(extends="ai")
     assert (dlio.name, ai.name) == ("dlio", "ai")
-    assert set(ai.layers) - set(dlio.layers) == {"comm", "device"}
+    assert set(ai.measured_layers) - set(dlio.layers) == {"comm", "device"}
     for preset in (dlio, ai):
         assert next(iter(preset.layers)) == "app"
         assert [name for name, layer in preset.layers.items() if layer.has_sizes] == [

@@ -8,7 +8,7 @@ import re
 import tokenize
 from pathlib import Path
 from pydantic import field_validator, model_validator
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
 
 from .frames.expr_syntax import check_expression
 from .overrides import ConfigError, ConfigModel, unknown, validate
@@ -73,6 +73,21 @@ class PresetLayer(ConfigModel):
     metrics: Dict[str, Optional[str]] = {}
     # Names in `metrics` that have a size too.
     size_metrics: List[str] = []
+    # False for a layer that only the diagnosis needs: it is exported, and nothing is measured in it.
+    measured: bool = True
+
+    # The rest is for the tools that read the exported layers, such as dfdiagnoser.
+    # What the events do to the application: `run` is the part to judge, `step` one step of it and
+    # `compute` the useful work. `blocking` events stop the application, and `background` ones only
+    # matter while the layer above them is blocking. None leaves the layer out of the export.
+    role: Optional[Literal["run", "step", "compute", "blocking", "background"]] = None
+    # What to call a problem in this layer.
+    title: Optional[str] = None
+    # The events of the layer as a dftracer-utils filter on the trace. `where` cannot be used for that:
+    # it is in pandas syntax and reads columns that the analyzer adds, such as the `_reader` categories.
+    filter: Optional[str] = None
+    # What to try when this layer costs time.
+    suggestion: Optional[str] = None
 
     @field_validator("where")
     @classmethod
@@ -132,7 +147,19 @@ class ResolvedPreset(ConfigModel):
                     raise ConfigError(f"layer {name!r} is its own ancestor: {' -> '.join([*seen, layer.parent])}")
                 seen.append(layer.parent)
                 layer = self.layers[layer.parent]
+        if not self.measured_layers:
+            raise ConfigError("a preset needs at least one measured layer")
+        for name, layer in self.layers.items():
+            if layer.measured and layer.parent is not None and not self.layers[layer.parent].measured:
+                raise ConfigError(f"layer {name!r}: its parent {layer.parent!r} is not measured")
+            missing = [field for field in ("title", "filter") if not getattr(layer, field)]
+            if layer.role is not None and missing:
+                raise ConfigError(f"layer {name!r}: a layer with a role needs a {' and a '.join(missing)}")
         return self
+
+    @property
+    def measured_layers(self) -> Dict[str, PresetLayer]:
+        return {name: layer for name, layer in self.layers.items() if layer.measured}
 
 
 class Preset(ConfigModel):
@@ -166,7 +193,7 @@ def _find(name: str, folder: Path) -> Path:
 
 def _merge_layer(base: Optional[Dict[str, Any]], changes: Dict[str, Any], name: str) -> Dict[str, Any]:
     if base is None:
-        if "where" not in changes:
+        if "where" not in changes and changes.get("measured", True):
             raise ConfigError(f"new layer {name!r} needs `where` (null to match every event)")
         return changes
     metrics = {**base.get("metrics", {}), **changes.get("metrics", {})}

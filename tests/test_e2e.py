@@ -186,8 +186,8 @@ def _test_e2e(
     assert len(result.flat_views) == len(dfa.config.view_types), (
         f"Expected {len(dfa.config.view_types)} views, got {len(result.flat_views)}"
     )
-    assert len(result.layers) == len(dfa.config.preset.layers), (
-        f"Expected {len(dfa.config.preset.layers)} layers, got {len(result.layers)}"
+    assert len(result.layers) == len(dfa.analyzer.preset.measured_layers), (
+        f"Expected {len(dfa.analyzer.preset.measured_layers)} layers, got {len(result.layers)}"
     )
     if checkpoint:
         assert any(glob(f"{result.checkpoint_dir}/*.pfw.gz")), "No checkpoint found"
