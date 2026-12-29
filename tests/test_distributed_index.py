@@ -16,8 +16,8 @@ pytest.importorskip("pyarrow")
 
 from dftracer.analyzer.cluster import NullClient  # noqa: E402
 from dftracer.analyzer.dftracer import DFTracerAnalyzer  # noqa: E402
-from dftracer.analyzer.trace_index import TraceRun, aggregation_config, build_index_distributed  # noqa: E402
-from dftracer.analyzer.typed_read import ReadSettings, read_frames  # noqa: E402
+from dftracer.analyzer.traces.index import TraceRun, aggregation_config, build_index_distributed  # noqa: E402
+from dftracer.analyzer.traces.typed_read import ReadSettings, read_frames  # noqa: E402
 from dftracer.utils.index import Indexer  # noqa: E402
 
 
@@ -131,9 +131,8 @@ def test_distributed_index_then_analyze_trace(tmp_path):
     Exercises the full scaling pipeline flow on a LocalCluster so we can
     validate locally before submitting to Flux."""
     from dask.distributed import Client, LocalCluster
-    from omegaconf import OmegaConf
 
-    from dftracer.analyzer.config import AnalyzerPresetConfigPOSIX
+    from dftracer.analyzer.presets import Preset
 
     dist_dir = tmp_path / "dist"
     dist_dir.mkdir()
@@ -149,13 +148,13 @@ def test_distributed_index_then_analyze_trace(tmp_path):
         # Phase 1: distributed index build (also registers _AutoThreadPlugin).
         build_index_distributed(files, index_dir=str(dist_dir / ".dftindex"), client=client, aggregation=agg)
 
-        # Phase 2: instantiate analyzer directly (no init_with_hydra) and
+        # Phase 2: instantiate analyzer directly (no init_analyzer) and
         # call analyze_trace. read_trace will call _register_dask_plugin a
         # SECOND time; the idempotency guard (scheduler-address set) must
         # make that a no-op, otherwise Dask's teardown+re-setup broadcast
         # hangs on moodycamel ~ImplicitProducer of the previous Runtime.
         analyzer = DFTracerAnalyzer(
-            preset=OmegaConf.structured(AnalyzerPresetConfigPOSIX()),
+            preset=Preset(extends="posix"),
             checkpoint=False,
             time_granularity=1.0,
         )

@@ -16,7 +16,7 @@ run" would not notice that regressing.
 import pathlib
 import pytest
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.analyzer.analyzer import Analyzer
 from dftracer.analyzer.cluster import InProcessCluster, NullClient
 from pandas.testing import assert_frame_equal
@@ -37,13 +37,11 @@ def dask_cluster():
 
 def _overrides(tmp_path: pathlib.Path, trace_path: str, cluster_overrides, checkpoint: bool):
     return [
-        "analyzer=dftracer",
-        f"analyzer/preset={PRESET}",
+        f"preset={PRESET}",
         f"analyzer.checkpoint={checkpoint}",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         *cluster_overrides,
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         "view_types=[time_range,proc_name]",
     ]
@@ -67,7 +65,7 @@ def _distributed(tmp_path: pathlib.Path, trace_path: str, cluster):
 
 
 def _flat_views(overrides):
-    dfa = init_with_hydra(hydra_overrides=overrides)
+    dfa = init_analyzer(overrides)
     try:
         result = dfa.analyze_trace()
         return {key: view.to_pandas(nullable=True) for key, view in result.flat_views.items()}
@@ -99,7 +97,7 @@ def test_in_process_matches_distributed(tmp_path: pathlib.Path, dask_cluster, tr
 
 @pytest.mark.smoke
 def test_in_process_builds_no_cluster(tmp_path: pathlib.Path, trace_copy) -> None:
-    dfa = init_with_hydra(hydra_overrides=_in_process(tmp_path, trace_copy(TRACE_NAME)))
+    dfa = init_analyzer(_in_process(tmp_path, trace_copy(TRACE_NAME)))
     try:
         assert isinstance(dfa.cluster, InProcessCluster), f"expected no cluster, got {type(dfa.cluster)}"
         assert isinstance(dfa.client, NullClient), f"expected NullClient, got {type(dfa.client)}"
@@ -175,7 +173,7 @@ def test_restored_flat_views_equal_fresh_ones(tmp_path: pathlib.Path, trace_copy
     trace_path = trace_copy(TRACE_NAME)
 
     def library_flat_views():
-        dfa = init_with_hydra(hydra_overrides=_overrides(tmp_path, trace_path, ["cluster=none"], checkpoint=True))
+        dfa = init_analyzer(_overrides(tmp_path, trace_path, ["cluster=none"], checkpoint=True))
         try:
             return dfa.analyze_trace().flat_views
         finally:

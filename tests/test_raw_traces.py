@@ -3,7 +3,7 @@ import json
 
 import pandas as pd
 import pytest
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.utils import DataFrame
 
 from tests.test_preset_detection import write_flavor_trace
@@ -13,15 +13,13 @@ pytestmark = [pytest.mark.smoke, pytest.mark.full]
 
 def analyze(trace, run_dir):
     run_dir.mkdir(parents=True, exist_ok=True)
-    analyzer = init_with_hydra(
-        hydra_overrides=[
-            "analyzer=dftracer",
-            "analyzer/preset=posix",
+    analyzer = init_analyzer(
+        [
+            "preset=posix",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={run_dir}/checkpoints",
             "cluster=none",
-            f"hydra.run.dir={run_dir}",
-            f"hydra.runtime.output_dir={run_dir}",
+            f"run_dir={run_dir}",
             f"trace_path={trace}",
         ]
     )

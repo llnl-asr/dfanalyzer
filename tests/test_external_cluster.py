@@ -10,7 +10,7 @@ import pathlib
 import dftracer.analyzer.cluster as cluster_module
 import pytest
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
 
@@ -28,16 +28,14 @@ def test_external_cluster_without_workers_fails_at_connect(
 ):
     monkeypatch.setattr(cluster_module, "CLUSTER_RESTART_TIMEOUT_SECONDS", 2)
     with pytest.raises(TimeoutError, match="no worker"):
-        init_with_hydra(
-            hydra_overrides=[
-                "analyzer=dftracer",
-                "analyzer/preset=posix",
+        init_analyzer(
+            [
+                "preset=posix",
                 "analyzer.checkpoint=False",
                 "cluster=external",
                 f"cluster.restart_on_connect={restart}",
                 f"cluster.scheduler_address={empty_cluster.scheduler_address}",
-                f"hydra.run.dir={tmp_path}",
-                f"hydra.runtime.output_dir={tmp_path}",
+                f"run_dir={tmp_path}",
                 f"trace_path={trace_copy('dftracer-dlio')}",
                 "view_types=[time_range]",
             ]

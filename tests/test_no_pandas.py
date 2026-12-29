@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.smoke, pytest.mark.full]
 SCRIPT = r"""
 import json, sys
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.utils import DataFrame
 
 overrides, workers = json.loads(sys.argv[1]), int(sys.argv[2])
@@ -35,7 +35,7 @@ def loaded():
     import sys
     return sorted(m for m in ("pandas", "pyarrow") if m in sys.modules)
 
-dfa = init_with_hydra(hydra_overrides=overrides)
+dfa = init_analyzer(overrides)
 try:
     result = dfa.analyze_trace()
     dfa.output.handle_result(result)
@@ -72,15 +72,13 @@ BLOCK_THIRD_PARTY = "import sys\nfor _m in ('numpy', 'pandas', 'pyarrow'):\n    
 
 def _run(tmp_path: pathlib.Path, trace_path: str, preset: str, output: str, workers: int, prelude: str = "") -> dict:
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         "analyzer.checkpoint=True",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         "facts.enabled=True",
         "logical_view_types=True",
         f"output={output}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         "view_types=[time_range,proc_name,file_name]",
     ]

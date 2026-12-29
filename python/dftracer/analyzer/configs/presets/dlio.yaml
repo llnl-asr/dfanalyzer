@@ -1,0 +1,52 @@
+# The DLIO benchmark. Layers key off its function names.
+layers:
+  app:
+    where: 'func_name.isin(["DLIOBenchmark.initialize", "DLIOBenchmark.run"])'
+  training:
+    parent: app
+    where: 'func_name == "DLIOBenchmark.run"'
+  epoch:
+    parent: training
+    where: 'func_name == "DLIOBenchmark._train"'
+  compute:
+    parent: epoch
+    where: 'cat == "ai_framework"'
+  fetch_data:
+    parent: epoch
+    where: 'func_name.isin(["<module>.iter", "fetch-data.iter", "loop.iter"])'
+  checkpoint:
+    parent: epoch
+    where: 'cat == "checkpoint"'
+  data_loader:
+    parent: fetch_data
+    where: 'cat == "data_loader" & ~func_name.isin(["loop.iter", "loop.yield"])'
+    is_async: true
+    metrics:
+      init: 'func_name.str.contains("init")'
+      item: 'func_name.str.contains("item")'
+  data_loader_fork:
+    parent: fetch_data
+    where: 'cat == "posix" & func_name == "fork"'
+    is_async: true
+  reader:
+    parent: data_loader
+    where: 'cat == "reader"'
+    is_async: true
+    metrics:
+      close: 'func_name.str.contains(".close")'
+      open: 'func_name.str.contains(".open")'  # e.g. NPZReader.open
+      preprocess: 'func_name.str.contains(".preprocess")'
+      sample: 'func_name.str.contains(".get_sample")'
+  posix:
+    where: 'cat.str.contains("posix|stdio")'
+    is_async: true
+    io: true
+  reader_posix:
+    parent: reader
+    where: 'cat.str.contains("posix|stdio") & cat.str.contains("_reader")'
+    is_async: true
+    io: true
+  checkpoint_posix:
+    parent: checkpoint
+    where: 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint")'
+    io: true

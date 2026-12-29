@@ -39,13 +39,13 @@ Here's an example of how to run DFAnalyzer using sample data included in the rep
 # For example, to extract the 'dftracer-ai' sample used below:
 # mkdir -p tests/data/extracted
 # tar -xzf tests/data/dftracer-ai.tar.gz -C tests/data/extracted
-dfanalyzer trace_path=tests/data/extracted/dftracer-ai
+dfanalyzer tests/data/extracted/dftracer-ai
 ```
 
 This command picks the `ai` preset from the trace, analyzes it and prints a high-level summary of the application's execution.
-Set `analyzer/preset=` to choose a preset yourself.
+Use `--preset` to choose a preset yourself.
 The terminal shows only progress and tables.
-If a run fails, add `log_level=info` (or `debug=true`) and read the log file in the run directory.
+If a run fails, add `--log-level info` (or `--debug`) and read the log file in the run directory.
 
 Below is a sample of the "Time Period Summary" output:
 
@@ -126,17 +126,16 @@ Each fact carries a continuous `severity` in [0,1], a two-level `scope`
 
 ### Producing facts to a bundle (offline)
 
-`output=file` writes the bundle that `dfdiagnoser input=file` reads: `facts.jsonl` (one envelope
+`--format file` writes the bundle that `dfdiagnoser input=file` reads: `facts.jsonl` (one envelope
 per window), `detail_view_*.pfw.gz` and `raw_stats.json`.
 The detail views are dftracer-utils tables; read one with
 `dftracer.analyzer.checkpoint_table.read_table(path)`.
 
 ```bash
-dfanalyzer analyzer/preset=ai trace_path=tests/data/extracted/dftracer-ai \
-    view_types=[time_range] \
-    facts.enabled=true facts.eval_mode=rule \
-    facts.eval_rule_file=python/dftracer/analyzer/configs/fact_rules/dlio.yaml \
-    output=file output.path=/tmp/bundle
+dfanalyzer tests/data/extracted/dftracer-ai --preset ai --view-types time_range \
+    --set facts.enabled=true --set facts.eval_mode=rule \
+    --set facts.eval_rule_file=python/dftracer/analyzer/configs/fact_rules/dlio.yaml \
+    --format file -o /tmp/bundle
 ```
 
 ```text
@@ -166,9 +165,9 @@ facts.jsonl  detail_view_proc_name.pfw.gz  detail_view_time_range.pfw.gz  raw_st
 #       opportunity_tags: [dataloader_prefetch, reader_parallelism]
 
 # 1. analyze -> fact bundle (facts on the time_range temporal axis)
-dfanalyzer analyzer/preset=ai trace_path=tests/data/extracted/dftracer-ai \
-    view_types=[time_range] facts.enabled=true \
-    facts.eval_rule_file=/tmp/tr.yaml output=file output.path=/tmp/bundle
+dfanalyzer tests/data/extracted/dftracer-ai --preset ai --view-types time_range \
+    --set facts.enabled=true --set facts.eval_rule_file=/tmp/tr.yaml \
+    --format file -o /tmp/bundle
 
 # 2. diagnose -> longitudinal findings
 dfdiagnoser input=file input.path=/tmp/bundle output=console

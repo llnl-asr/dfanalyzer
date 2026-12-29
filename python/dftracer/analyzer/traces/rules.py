@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from dftracer.utils import DataFrame, Series
 
-from .constants import COL_FILE_NAME, COL_FUNC_NAME
+from ..constants import COL_FILE_NAME, COL_FUNC_NAME
 
 
 def _contains_any(values: Series, patterns: tuple[str, ...]) -> Series:

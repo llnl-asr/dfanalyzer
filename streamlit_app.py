@@ -5,7 +5,7 @@ import streamlit as st
 import numpy as np
 import pandas as pd
 import tempfile
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.analyzer.constants import XFER_SIZE_BIN_LABELS
 from dftracer.analyzer.rules import KnownCharacteristics
 from dftracer.analyzer.types import Characteristics, RawStats
@@ -113,13 +113,12 @@ if submit:
                 with open(f"{temp_dir}/{trace_file.name}", "wb") as temp_trace_file:
                     temp_trace_file.write(trace_file.getbuffer())
 
-            wis = init_with_hydra(
-                hydra_overrides=[
+            wis = init_analyzer(
+                [
                     f"+analyzer={analyzer}",
                     f"analyzer.checkpoint={False}",
                     f"analyzer.time_granularity={time_granularity}",
-                    f"hydra.run.dir={temp_dir}",
-                    f"hydra.runtime.output_dir={temp_dir}",
+                    f"run_dir={temp_dir}",
                     f"logical_view_types={logical_view_types}",
                     f"threshold={threshold}",
                     f"trace_path={temp_dir}",

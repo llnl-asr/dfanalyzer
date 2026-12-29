@@ -31,27 +31,26 @@ With the environment and data ready, you can run the analysis.
 Initialize DFAnalyzer
 ~~~~~~~~~~~~~~~~~~~~~
 
-Initialize DFAnalyzer using ``init_with_hydra``, providing configuration overrides as needed. This sets up the analyzer, such as ``dftracer`` with a specific preset like ``ai``.
-Leave out ``analyzer/preset`` to let DFAnalyzer pick the preset from the trace, as the command line does.
+Initialize DFAnalyzer using ``init_analyzer``, providing settings as needed. This sets up the analyzer, such as one with a specific preset like ``ai``.
+Leave out ``preset`` to let DFAnalyzer pick the preset from the trace, as the command line does.
 The terminal shows only your own output.
-Add ``log_level=info`` or ``debug=true`` to the overrides when something goes wrong.
+Add ``log_level=info`` or ``debug=true`` to the settings when something goes wrong.
 
 .. code-block:: python
 
-   from dftracer.analyzer import init_with_hydra
+   from dftracer.analyzer import init_analyzer
 
    run_dir = f"./unet3d_v100_hdf5"
    time_granularity = 5  # 5 seconds
    trace_path = f"./data/dftracer-ai"
    view_types = ["time_range", "proc_name"]
 
-   dfa = init_with_hydra(
-       hydra_overrides=[
-           'analyzer=dftracer',
-           'analyzer/preset=ai',
+   dfa = init_analyzer(
+       [
+           'preset=ai',
            'analyzer.checkpoint=False',
            f"analyzer.time_granularity={time_granularity}",
-           f"hydra.run.dir={run_dir}",
+           f"run_dir={run_dir}",
            f"trace_path={trace_path}",
        ]
    )
@@ -67,7 +66,7 @@ You can inspect the execution client and the preset configuration:
    dfa.client
 
    # View the preset configuration
-   dict(dfa.analyzer.preset.layer_defs)
+   {name: layer.where for name, layer in dfa.analyzer.preset.layers.items()}
 
 
 Execute the Analysis

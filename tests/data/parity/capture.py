@@ -17,7 +17,7 @@ import tempfile
 
 import dask
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.analyzer.analyzer import Analyzer
 from dftracer.analyzer.checkpoint_table import write_table
 from dftracer.analyzer.dftracer import DFTracerAnalyzer
@@ -77,21 +77,19 @@ def main(dataset: str, preset: str, out: pathlib.Path) -> None:
 
     cluster = LocalCluster(processes=False, protocol="tcp")
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp}/checkpoints",
         "cluster=external",
         "cluster.restart_on_connect=False",
         f"cluster.scheduler_address={cluster.scheduler_address}",
-        f"hydra.run.dir={tmp}",
-        f"hydra.runtime.output_dir={tmp}",
+        f"run_dir={tmp}",
         f"trace_path={trace}",
         f"view_types=[{','.join(VIEW_TYPES)}]",
     ]
     if preset in ("dlio", "ai"):
         overrides.append("analyzer.assign_epochs=True")
-    dfa = init_with_hydra(hydra_overrides=overrides)
+    dfa = init_analyzer(overrides)
     result = dfa.analyze_trace()
     for i, (key, flat) in enumerate(result.flat_views.items()):
         write_table(flat, str(out / f"flat_{i:03d}.pfw.gz"), "flat")

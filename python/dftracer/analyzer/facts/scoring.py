@@ -15,7 +15,7 @@ import math
 
 from dftracer.utils import Series
 
-from .analysis_utils import is_missing, nan_as_null
+from ..analysis_utils import is_missing, nan_as_null
 
 # Slope severity ramp, centered on the PROPORTIONAL baseline. slope == 1 (45deg,
 # time-share == op-share) is NOT a bottleneck (just busy) -> severity 0; only a

@@ -1,14 +1,11 @@
-try:
-    from IPython import get_ipython
+import sys
 
-    ipy = get_ipython()
-    if ipy is not None:
-        shell = ipy.__class__.__name__
-        if shell == "ZMQInteractiveShell":
-            IN_JUPYTER = True
-        else:
-            IN_JUPYTER = False
-    else:
-        IN_JUPYTER = False
-except (NameError, ImportError, AttributeError):
-    IN_JUPYTER = False
+
+def _in_jupyter() -> bool:
+    ipython = sys.modules.get("IPython")  # loaded already when this runs in a notebook
+    if ipython is None:
+        return False
+    return type(ipython.get_ipython()).__name__ == "ZMQInteractiveShell"
+
+
+IN_JUPYTER = _in_jupyter()

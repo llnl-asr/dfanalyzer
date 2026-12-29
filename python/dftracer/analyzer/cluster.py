@@ -1,31 +1,42 @@
-import asyncio
-import hydra
-import signal
-import structlog
-from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
-from dataclasses import asdict, dataclass, field
-from distributed import Client, LocalCluster
-from dftracer.utils.dask import register_auto_thread_plugin
-from hydra.core.config_store import ConfigStore
-from hydra.utils import instantiate
-from omegaconf import MISSING
-from typing import Any, List, Optional, Union
+"""Where the work runs: in this process or on a Dask cluster.
 
-from .config import (
-    CLUSTER_RESTART_TIMEOUT_SECONDS,
-    AutoClusterConfig,
-    ClusterConfig,
-    CustomHelpConfig,
-    CustomJobConfig,
-    InProcessClusterConfig,
-    LocalClusterConfig,
-    LSFClusterConfig,
-    PBSClusterConfig,
-    SLURMClusterConfig,
-)
+Dask is loaded only when a cluster is started or connected to, as that takes most of a second.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import structlog
+import sys
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Optional, Union
+
+from .config import CLUSTER_RESTART_TIMEOUT_SECONDS, ClusterConfig
+
+if TYPE_CHECKING:
+    from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
+    from distributed import Client, LocalCluster
 
 
 logger = structlog.get_logger()
+
+
+def active_client() -> Client | None:
+    """The active Dask client, or None. There can only be one when `distributed` is loaded already."""
+    distributed = sys.modules.get("distributed")
+    if distributed is None:
+        return None
+    try:
+        return distributed.get_client()
+    except ValueError:
+        return None
+
+
+def is_dask_client(client: object) -> bool:
+    distributed = sys.modules.get("distributed")
+    return distributed is not None and isinstance(client, distributed.Client)
 
 
 @dataclass
@@ -42,6 +53,8 @@ def connect_external(cluster: ExternalCluster) -> Client:
     `CLUSTER_RESTART_TIMEOUT_SECONDS`. Without this check an empty cluster is
     accepted and the first submitted task waits forever.
     """
+    from distributed import Client
+
     client = Client(cluster.scheduler_address)
     if cluster.restart_on_connect:
         client.restart(timeout=CLUSTER_RESTART_TIMEOUT_SECONDS)
@@ -73,6 +86,8 @@ class AutoCluster:
     local_directory: Optional[str] = None
 
     def build_cluster(self) -> LocalCluster:
+        from distributed import LocalCluster
+
         kwargs = {
             "host": self.host,
             "memory_limit": self.memory_limit,
@@ -93,7 +108,7 @@ class InProcessCluster:
     """Marker for "no cluster at all" -- see `InProcessClusterConfig`.
 
     Carries no scheduler, so `dfanalyzer-cluster` cannot serve it; it exists
-    only so `cluster=none` composes like any other cluster choice.
+    only so `none` is a cluster choice like any other.
     """
 
     local_directory: Optional[str] = None
@@ -292,6 +307,9 @@ class AutoClient:
     def promote(self):
         """Start a real cluster and route everything to it from here on."""
         if self._cluster is None:
+            from dftracer.utils.dask import register_auto_thread_plugin
+            from distributed import Client
+
             self._cluster = self._spec.build_cluster()
             self._impl = Client(self._cluster)
             register_auto_thread_plugin()
@@ -318,54 +336,55 @@ def gather_within_budget(client, submit, on_disk_bytes, nbytes) -> list:
     return client.gather(submit())
 
 
-@dataclass
-class Config:
-    defaults: List[Any] = field(
-        default_factory=lambda: [
-            {"hydra/job": "custom"},
-            {"cluster": "local"},
-            "_self_",
-            {"override hydra/help": "custom"},
-        ]
-    )
-    cluster: ClusterConfig = MISSING
-    debug: Optional[bool] = False
-    verbose: Optional[bool] = False
+if TYPE_CHECKING:
+    ClientType = Union[AutoClient, NullClient, Client]
+    ClusterType = Union[
+        AutoCluster, ExternalCluster, InProcessCluster, LocalCluster, LSFCluster, PBSCluster, SLURMCluster
+    ]
 
 
-cs = ConfigStore.instance()
-cs.store(group="hydra/help", name="custom", node=asdict(CustomHelpConfig()))
-cs.store(group="hydra/job", name="custom", node=CustomJobConfig)
-cs.store(name="config", node=Config)
-cs.store(group="cluster", name="auto", node=AutoClusterConfig)
-cs.store(group="cluster", name="local", node=LocalClusterConfig)
-cs.store(group="cluster", name="none", node=InProcessClusterConfig)
-cs.store(group="cluster", name="lsf", node=LSFClusterConfig)
-cs.store(group="cluster", name="pbs", node=PBSClusterConfig)
-cs.store(group="cluster", name="slurm", node=SLURMClusterConfig)
+def cluster_class(kind: str) -> Callable[..., ClusterType]:
+    """What a cluster config of this `kind` starts, or the marker for one that is not started here."""
+    if kind == "auto":
+        return AutoCluster
+    if kind == "external":
+        return ExternalCluster
+    if kind == "none":
+        return InProcessCluster
+    if kind == "local":
+        from distributed import LocalCluster
+
+        return LocalCluster
+    from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
+
+    return {"lsf": LSFCluster, "pbs": PBSCluster, "slurm": SLURMCluster}[kind]
 
 
-ClusterType = Union[AutoCluster, ExternalCluster, InProcessCluster, LocalCluster, LSFCluster, PBSCluster, SLURMCluster]
+def default_local_directory() -> str:
+    """Dask worker scratch dir: DFTRACER_DASK_LOCAL_DIR, then TMPDIR, then /tmp, under a per-user subpath."""
+    root = os.environ.get("DFTRACER_DASK_LOCAL_DIR", os.environ.get("TMPDIR", "/tmp"))
+    return f"{root}/dftracer-{os.environ.get('USER', 'anon')}/0"
 
 
-@hydra.main(version_base=None, config_name="config")
-def main(cfg: Config) -> None:
-    cluster: ClusterType = instantiate(cfg.cluster)
-    if not hasattr(cluster, "scheduler"):
-        raise ValueError(
-            f"cluster={type(cluster).__name__} has no scheduler to serve. "
-            "dfanalyzer-cluster starts a cluster for other processes to connect to; "
-            "choose cluster=local, slurm, lsf or pbs."
-        )
-    print(cluster.scheduler.address, flush=True)
-    try:
-        signal.pause()
-    except KeyboardInterrupt:
-        print("Shutting down the Dask cluster...")
-    finally:
-        cluster.close()
-        print("Dask cluster is shut down.")
+def build_cluster(config: ClusterConfig) -> ClusterType:
+    """Start the cluster `config` describes, or make the marker for one that is not started here."""
+    kwargs = config.model_dump(exclude={"kind", "extra"})
+    if config.kind not in ("external", "none") and config.local_directory is None:
+        kwargs["local_directory"] = default_local_directory()
+    if "scheduler_options" in kwargs and kwargs["scheduler_options"]["host"] is None:
+        kwargs["scheduler_options"]["host"] = socket.gethostname()
+    kwargs.update(getattr(config, "extra", {}))
+    return cluster_class(config.kind)(**kwargs)
 
 
-if __name__ == "__main__":
-    main()
+def connect_cluster(cluster: ClusterType) -> ClientType:
+    """The client that runs work on `cluster`."""
+    if isinstance(cluster, AutoCluster):
+        return AutoClient(cluster)
+    if isinstance(cluster, InProcessCluster):
+        return NullClient()
+    if isinstance(cluster, ExternalCluster):
+        return connect_external(cluster)
+    from distributed import Client
+
+    return Client(cluster)

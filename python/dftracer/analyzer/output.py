@@ -5,7 +5,6 @@ import json
 import math
 import structlog
 from dftracer.utils import DataFrame, Series
-from hydra.core.hydra_config import HydraConfig
 from pathlib import Path
 from rich.console import Console
 from rich.table import Table
@@ -15,6 +14,7 @@ logger = structlog.get_logger()
 
 from .analysis_utils import is_missing, nan_as_null
 from .checkpoint_table import write_table
+from .config import OutputConfig
 from .constants import COL_PROC_NAME, HUMANIZED_LAYERS, GiB, Layer, MiB
 from .types import (
     AnalysisResult,
@@ -87,7 +87,6 @@ class Output(abc.ABC):
     ):
         self.compact = compact
         self.name = name
-        # self.output_dir = HydraConfig.get().runtime.output_dir
         self.root_only = root_only
         self.view_names = view_names
 
@@ -426,13 +425,7 @@ class JSONOutput(Output):
             f.write("\n")
 
     def _resolve_output_path(self) -> Path:
-        if self.file_path:
-            return Path(self.file_path)
-        try:
-            output_dir = HydraConfig.get().runtime.output_dir
-        except Exception:
-            output_dir = "."
-        return Path(output_dir) / "dfanalyzer_output.json"
+        return Path(self.file_path or "dfanalyzer_output.json")
 
     @staticmethod
     def _to_int_or_none(value):
@@ -555,12 +548,7 @@ class FileOutput(Output):
         self._facts_started = False
 
     def _resolve_dir(self) -> Path:
-        if self.path:
-            return Path(self.path)
-        try:
-            return Path(HydraConfig.get().runtime.output_dir)
-        except Exception:
-            return Path(".")
+        return Path(self.path or ".")
 
     def handle_result(self, result: AnalysisResult):
         out_dir = self._resolve_dir()
@@ -588,3 +576,17 @@ class FileOutput(Output):
                 json.dump(stats_dict, fh, indent=2, default=str)
         except Exception:
             logger.warning("file_output.raw_stats_failed", exc_info=True)
+
+
+def build_output(config: OutputConfig, run_dir: str) -> Output:
+    """The output `config` describes. Files that are given no path go to `run_dir`."""
+    kwargs = config.model_dump(exclude={"kind", "path"})
+    if config.kind == "json":
+        return JSONOutput(file_path=config.path or f"{run_dir}/dfanalyzer_output.json", **kwargs)
+    if config.kind == "file":
+        return FileOutput(path=config.path or run_dir, **kwargs)
+    if config.kind == "sqlite":
+        return SQLiteOutput(run_db_path=config.path or "", **kwargs)
+    if config.kind == "csv":
+        return CSVOutput(**kwargs)
+    return ConsoleOutput(**kwargs)

@@ -131,19 +131,19 @@ def make_derived_hlm(n: int, groups: int, seed: int = 0) -> pd.DataFrame:
 
 
 def pandas_derived(hlm: pd.DataFrame) -> pd.DataFrame:
-    from dftracer.analyzer.config import DERIVED_POSIX_METRICS, DERIVED_POSIX_SIZE_METRICS
+    from dftracer.analyzer.presets import IO_METRICS, IO_SIZE_METRICS
 
     from tests.pandas_reference import set_layer_metrics
 
-    derived = set_layer_metrics(hlm, DERIVED_POSIX_METRICS, list(DERIVED_POSIX_SIZE_METRICS))
+    derived = set_layer_metrics(hlm, IO_METRICS, list(IO_SIZE_METRICS))
     return pandas_main_view(derived, VIEW_TYPES)
 
 
 def port_derived(hlm):
-    from dftracer.analyzer.config import DERIVED_POSIX_METRICS, DERIVED_POSIX_SIZE_METRICS
+    from dftracer.analyzer.presets import IO_METRICS, IO_SIZE_METRICS
     from dftracer.analyzer.frames.main_view import group_main_view
 
-    return group_main_view(hlm, VIEW_TYPES, False, DERIVED_POSIX_METRICS, DERIVED_POSIX_SIZE_METRICS)
+    return group_main_view(hlm, VIEW_TYPES, False, IO_METRICS, IO_SIZE_METRICS)
 
 
 def _cluster():

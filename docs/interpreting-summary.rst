@@ -6,7 +6,7 @@ Interpreting the Output Summary
 DFAnalyzer prints a Summary table and a Layer Breakdown for each requested view.
 Use the Summary to check the scope of the recorded workload, then use the
 breakdown to understand where time and I/O activity occur. This guide covers
-``analyzer/preset=posix`` and ``analyzer/preset=ai``.
+``--preset posix`` and ``--preset ai``.
 See :doc:`getting-started` for running the analyzer and :doc:`metrics` for the
 underlying DataFrame columns.
 
@@ -21,8 +21,8 @@ You can select either preset explicitly:
 
 .. code-block:: bash
 
-   dfanalyzer trace_path=/path/to/traces analyzer/preset=posix
-   dfanalyzer trace_path=/path/to/traces analyzer/preset=ai
+   dfanalyzer /path/to/traces --preset posix
+   dfanalyzer /path/to/traces --preset ai
 
 The POSIX preset selects events whose categories contain ``posix`` or ``stdio``.
 It reports a single ``POSIX - All`` layer. The AI preset adds application,

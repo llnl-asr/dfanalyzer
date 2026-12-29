@@ -3,13 +3,12 @@ from collections import Counter
 
 import pytest
 from dftracer.utils import DataFrame
-from omegaconf import OmegaConf
 
 from dftracer.analyzer.analyzer import Analyzer
-from dftracer.analyzer.config import AnalyzerPresetConfigAuto, AnalyzerPresetConfigPOSIX
 from dftracer.analyzer.constants import HUMANIZED_LAYERS
 from dftracer.analyzer.dftracer import DFTracerAnalyzer
 from dftracer.analyzer.frames.expr import query
+from dftracer.analyzer.presets import Preset, resolve_preset
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
 
@@ -18,8 +17,13 @@ NESTED_CATS = ["ai", "ai.compute", "ai.data", "ai.data.io", "compute", "posix"]
 
 
 def _layers(cats):
-    layer_defs, layer_deps, derived_metrics, size_layers = Analyzer._category_layers_from_cats(cats)
-    return layer_defs, layer_deps, derived_metrics, size_layers
+    layers = Analyzer._category_layers_from_cats(cats)
+    return (
+        {name: layer.where for name, layer in layers.items()},
+        {name: layer.parent for name, layer in layers.items()},
+        {name: layer.all_metrics for name, layer in layers.items()},
+        [name for name, layer in layers.items() if layer.has_sizes],
+    )
 
 
 def _matched(df, condition):
@@ -168,7 +172,7 @@ def test_escaped_parent_condition_still_matches_descendants():
 
 def test_category_layers_are_built_from_the_read_frame(tmp_path):
     analyzer = DFTracerAnalyzer(
-        preset=OmegaConf.structured(AnalyzerPresetConfigAuto()),
+        preset=Preset(extends="auto"),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         time_granularity=1,
@@ -177,20 +181,20 @@ def test_category_layers_are_built_from_the_read_frame(tmp_path):
     traces = DataFrame.from_dict({"cat": ["POSIX", None, "ai.data", "", "dftracer", "posix"]})
     analyzer._build_category_layers(traces)
     assert analyzer.layers == ["app", "ai", "ai_data", "posix"]
-    assert analyzer.preset.layer_deps["ai_data"] == "ai"
+    assert analyzer.preset.layers["ai_data"].parent == "ai"
 
 
 def test_auto_preset_enables_category_discovery():
-    assert AnalyzerPresetConfigAuto().auto_layers_by_category is True
+    assert resolve_preset(Preset(extends="auto")).discover_layers is True
 
 
 def test_auto_preset_falls_back_to_a_catch_all_layer():
-    preset = AnalyzerPresetConfigAuto()
-    assert preset.layer_defs == {"app": None}  # used when no categories are found
+    preset = resolve_preset(Preset(extends="auto"))
+    assert {name: layer.where for name, layer in preset.layers.items()} == {"app": None}  # used when no categories are found
 
 
 def test_other_presets_do_not_enable_category_discovery():
-    assert AnalyzerPresetConfigPOSIX().auto_layers_by_category is False
+    assert resolve_preset(Preset(extends="posix")).discover_layers is False
 
 
 # --- display names -----------------------------------------------------------

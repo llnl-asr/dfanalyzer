@@ -1,8 +1,8 @@
 """Tests for view_types matching, emit_mode (detail/aggregate), and the
 aggregate reduction in the fact engine."""
 
-from dftracer.analyzer.fact_engine import FactEngine
-from dftracer.analyzer.fact_rules import build_fact_rule
+from dftracer.analyzer.facts.engine import FactEngine
+from dftracer.analyzer.facts.rules import build_fact_rule
 from dftracer.utils import DataFrame, Series
 
 from .frame_helpers import flat_view

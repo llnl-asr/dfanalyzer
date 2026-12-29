@@ -1,19 +1,15 @@
 """Evaluate the pandas-syntax strings of presets, layers and fact rules on library frames."""
 
 import ast
-import io
 import math
 import operator
-import tokenize
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from dftracer.utils import DataFrame, DType, Series
 from dftracer.utils.errors import DFTUtilsTranspileError
 
-_BOOL_TOKENS = {"&": "and", "|": "or", "~": "not"}
-# `@name` parses as this prefix plus the name, the prefix pandas eval uses, so a local never shadows a column.
-_LOCAL = "__pd_eval_local_"
+from .expr_syntax import LOCAL_PREFIX, parse_expression
 
 _COMPARE: dict[type, Callable[[Any, Any], Any]] = {
     ast.Eq: operator.eq,
@@ -42,7 +38,7 @@ def evaluate(frame: DataFrame, expr: str, names: Mapping[str, Any] | None = None
     `col = expr` returns a copy of the frame with that column set.
     """
     names = dict(names or {})
-    target, body = _parse(expr)
+    target, body = parse_expression(expr)
     if "@" not in expr and not names:
         try:
             return frame.eval(expr)
@@ -62,41 +58,6 @@ def query(frame: DataFrame, expr: str, names: Mapping[str, Any] | None = None) -
     """Rows of `frame` where the pandas `query` expression holds; a missing value is false."""
     mask = evaluate(frame, expr, names)
     return frame.filter(mask.fillna(False))
-
-
-def expression_names(expr: str) -> set[str]:
-    """The column names a pandas `eval` expression reads; `@name` locals and an assignment target are left out."""
-    _, body = _parse(expr)
-    return {n.id for n in ast.walk(body) if isinstance(n, ast.Name) and not n.id.startswith(_LOCAL)}
-
-
-def _pandas_source(expr: str) -> str:
-    """`expr` as Python source with pandas precedence: `&`, `|` and `~` bind looser than comparisons."""
-    tokens = []
-    local = False
-    for tok in tokenize.generate_tokens(io.StringIO(expr.strip()).readline):
-        if tok.type == tokenize.OP and tok.string in _BOOL_TOKENS:
-            tok = tok._replace(type=tokenize.NAME, string=_BOOL_TOKENS[tok.string])
-        elif tok.type == tokenize.OP and tok.string == "@":
-            local = True
-            continue
-        elif local and tok.type == tokenize.NAME:
-            tok = tok._replace(string=_LOCAL + tok.string)
-        local = False
-        tokens.append((tok.type, tok.string))
-    return tokenize.untokenize(tokens).strip()
-
-
-def _parse(expr: str) -> tuple[str | None, ast.expr]:
-    """The assignment target of `expr` (None without one) and the tree of its value."""
-    tree = ast.parse(_pandas_source(expr), mode="exec")
-    if len(tree.body) == 1 and isinstance(tree.body[0], ast.Assign):
-        node = tree.body[0]
-        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            return node.targets[0].id, node.value
-    if len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr):
-        return None, tree.body[0].value
-    raise ValueError(f"not a pandas eval expression: {expr!r}")
 
 
 def _object_compare(op: ast.cmpop, left: Any, right: Any) -> Series | None:
@@ -196,8 +157,8 @@ class _Evaluator:
         if isinstance(node, ast.Constant):
             return node.value
         if isinstance(node, ast.Name):
-            if node.id.startswith(_LOCAL):
-                return self._names[node.id[len(_LOCAL) :]]
+            if node.id.startswith(LOCAL_PREFIX):
+                return self._names[node.id[len(LOCAL_PREFIX) :]]
             if node.id in self._columns:
                 if node.id in self._frame.columns:
                     return self._frame[node.id]

@@ -5,7 +5,7 @@ import pathlib
 import pytest
 import random
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from glob import glob
 
 
@@ -97,23 +97,21 @@ def test_json_output_file(tmp_path: pathlib.Path, dask_cluster: LocalCluster, tr
     checkpoint_dir = f"{tmp_path}/checkpoints"
     scheduler_address = dask_cluster.scheduler_address
     output_path = tmp_path / "analysis.json"
-    hydra_overrides = [
-        "analyzer=dftracer",
-        "analyzer/preset=posix",
+    overrides = [
+        "preset=posix",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={checkpoint_dir}",
         "cluster=external",
         "cluster.restart_on_connect=True",
         f"cluster.scheduler_address={scheduler_address}",
         "output=json",
-        f"output.file_path={output_path}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"output.path={output_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_copy('dftracer-posix')}",
         "view_types=[time_range,proc_name]",
     ]
 
-    dfa = init_with_hydra(hydra_overrides=hydra_overrides)
+    dfa = init_analyzer(overrides)
     result = dfa.analyze_trace()
     dfa.output.handle_result(result)
 
@@ -149,48 +147,47 @@ def _test_e2e(
 
     view_types = ["proc_name", "time_range"]
 
-    hydra_overrides = [
+    overrides = [
         f"analyzer={analyzer}",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         f"analyzer.checkpoint={checkpoint}",
         f"analyzer.checkpoint_dir={checkpoint_dir}",
         "cluster=external",
         f"cluster.restart_on_connect={True}",
         f"cluster.scheduler_address={scheduler_address}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         f"view_types=[{','.join(view_types)}]",
     ]
 
     # Allow enabling debug logs for investigation via env var
     if os.getenv("DFANALYZER_DEBUG", "").lower() in {"1", "true", "yes"}:
-        hydra_overrides.append("debug=True")
+        overrides.append("debug=True")
 
     # Both the DLIOBenchmark ("dlio") and AI-logging ("ai") presets define an
     # `epoch` layer, so keep the membership test explicit rather than matching a
     # shared name prefix.
     assign_epochs = analyzer == "dftracer" and preset in ("dlio", "ai")
     if assign_epochs:
-        hydra_overrides.append("analyzer.assign_epochs=True")
+        overrides.append("analyzer.assign_epochs=True")
 
-    dfa = init_with_hydra(hydra_overrides=hydra_overrides)
+    dfa = init_analyzer(overrides)
 
-    assert dfa.hydra_config.analyzer.checkpoint == checkpoint
-    assert dfa.hydra_config.analyzer.checkpoint_dir == checkpoint_dir
-    assert dfa.hydra_config.analyzer.preset.name == preset
-    assert dfa.hydra_config.trace_path == trace_path
+    assert dfa.config.analyzer.checkpoint == checkpoint
+    assert dfa.config.analyzer.checkpoint_dir == checkpoint_dir
+    assert dfa.config.preset.name == preset
+    assert dfa.config.trace_path == trace_path
     if assign_epochs:
-        assert dfa.hydra_config.analyzer.assign_epochs
+        assert dfa.config.analyzer.assign_epochs
 
     # Run the main function
     result = dfa.analyze_trace()
 
-    assert len(result.flat_views) == len(dfa.hydra_config.view_types), (
-        f"Expected {len(dfa.hydra_config.view_types)} views, got {len(result.flat_views)}"
+    assert len(result.flat_views) == len(dfa.config.view_types), (
+        f"Expected {len(dfa.config.view_types)} views, got {len(result.flat_views)}"
     )
-    assert len(result.layers) == len(dfa.hydra_config.analyzer.preset.layer_defs), (
-        f"Expected {len(dfa.hydra_config.analyzer.preset.layer_defs)} layers, got {len(result.layers)}"
+    assert len(result.layers) == len(dfa.config.preset.layers), (
+        f"Expected {len(dfa.config.preset.layers)} layers, got {len(result.layers)}"
     )
     if checkpoint:
         assert any(glob(f"{result.checkpoint_dir}/*.pfw.gz")), "No checkpoint found"

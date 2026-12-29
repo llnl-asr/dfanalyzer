@@ -2,7 +2,7 @@
 import math
 
 import pytest
-from dftracer.analyzer.fact_engine import FactPipeline, MetricFactBuilder
+from dftracer.analyzer.facts.engine import FactPipeline, MetricFactBuilder
 
 from .frame_helpers import flat_view
 
@@ -94,7 +94,7 @@ def test_window_view_emits_per_row_temporal_facts():
 
 def test_pipeline_selects_rule_builder_by_default():
     from dftracer.analyzer.config import FactsConfig
-    from dftracer.analyzer.fact_engine import FactEngine
+    from dftracer.analyzer.facts.engine import FactEngine
 
     cfg = FactsConfig(enabled=True, eval_mode="rule", eval_rule_file="")
     pipeline = FactPipeline.from_facts_config(

@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dftracer.utils import DataFrame, Series
 
 from ..analysis_utils import nan_as_null
-from ..metrics import _find_metric_pairs
+from .metrics import _find_metric_pairs
 from ..utils.expr_utils import extract_numerator_and_denominators
 from .expr import evaluate
 

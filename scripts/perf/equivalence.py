@@ -16,15 +16,15 @@ import tempfile
 
 
 def capture(trace_dir, preset, out_dir):
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
     import dask
 
     os.makedirs(out_dir, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="equiv-")
-    dfa = init_with_hydra(hydra_overrides=[
-        "analyzer=dftracer", f"analyzer/preset={preset}", "analyzer.checkpoint=False",
+    dfa = init_analyzer([
+        f"preset={preset}", "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp}/ck", "cluster=local", "cluster.n_workers=1",
-        "cluster.processes=False", f"hydra.run.dir={tmp}", f"hydra.runtime.output_dir={tmp}",
+        "cluster.processes=False", f"run_dir={tmp}",
         f"trace_path={trace_dir}", "view_types=[time_range,proc_name]",
     ])
     result = dfa.analyze_trace()

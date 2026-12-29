@@ -6,7 +6,7 @@ import re
 
 import pandas as pd
 import pytest
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.analyzer.analysis_utils import set_file_dir, set_file_pattern
 from dftracer.analyzer.analyzer import _outer_join_on_index, _rows_in
 from dftracer.analyzer.constants import FILE_PATTERN_PLACEHOLDER
@@ -38,15 +38,13 @@ def _main_view() -> DataFrame:
 
 @pytest.fixture
 def analyzer(tmp_path: pathlib.Path, trace_copy):
-    dfa = init_with_hydra(
-        hydra_overrides=[
-            "analyzer=dftracer",
-            "analyzer/preset=posix",
+    dfa = init_analyzer(
+        [
+            "preset=posix",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
             "cluster=none",
-            f"hydra.run.dir={tmp_path}",
-            f"hydra.runtime.output_dir={tmp_path}",
+            f"run_dir={tmp_path}",
             f"trace_path={trace_copy('dftracer-posix')}",
             "view_types=[proc_name,time_range]",
         ]
@@ -124,7 +122,7 @@ def test_set_file_dir_and_pattern_match_the_pandas_map():
 
 def test_read_memory_budget_counts_the_index():
     from dftracer.analyzer.analysis_utils import frame_nbytes
-    from dftracer.analyzer.typed_read import _frames_nbytes
+    from dftracer.analyzer.traces.typed_read import _frames_nbytes
 
     plain = DataFrame.from_dict({"k": Series(["a" * 100, "b" * 100]), "v": Series([1, 2], dtype="int64")})
     indexed = plain.set_index(["k"])
@@ -146,7 +144,7 @@ def test_read_memory_budget_counts_the_index():
 def test_proc_name_falls_back_like_the_pandas_read_path(host, host_hash, expected):
     """An empty or missing host name takes the host hash, then ``unknown``, as the pandas read path did."""
     from dftracer.analyzer.dftracer import DFTracerAnalyzer
-    from dftracer.analyzer.typed_read import compose_proc_name
+    from dftracer.analyzer.traces.typed_read import compose_proc_name
 
     pid, tid = Series([7], dtype="int64"), Series([8], dtype="int64")
     traces = DataFrame.from_dict(

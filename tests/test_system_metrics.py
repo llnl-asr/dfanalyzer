@@ -5,7 +5,6 @@ import json
 import logging
 import pytest
 from dask.distributed import Client, LocalCluster
-from omegaconf import OmegaConf
 
 
 def _write_trace_lines(path, lines):
@@ -16,7 +15,7 @@ def _write_trace_lines(path, lines):
                 continue
             f.write(line + "\n")
 
-from dftracer.analyzer.config import AnalyzerPresetConfigPOSIX
+from dftracer.analyzer.presets import Preset
 from dftracer.analyzer.constants import COL_TIME_RANGE
 from dftracer.analyzer.dftracer import (
     DFTracerAnalyzer,
@@ -49,7 +48,7 @@ def dask_client():
 
 def _make_analyzer(tmp_path, time_granularity=5):
     return DFTracerAnalyzer(
-        preset=OmegaConf.structured(AnalyzerPresetConfigPOSIX()),
+        preset=Preset(extends="posix"),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,
@@ -287,7 +286,7 @@ def _assert_matches_pandas(got, expected):
 
 class TestStandardizeSystemParity:
     def test_matches_pandas_on_the_system_trace(self, dask_client, tmp_path, trace_copy):
-        from dftracer.analyzer.typed_read import read_frames
+        from dftracer.analyzer.traces.typed_read import read_frames
 
         from . import pandas_reference
 

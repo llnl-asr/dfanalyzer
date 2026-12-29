@@ -2,7 +2,7 @@ import pytest
 from dask.distributed import Client, LocalCluster
 from dftracer.analyzer.analyzer import Analyzer
 from dftracer.analyzer.frames.main_view import reconcile
-from dftracer.analyzer.trace_hlm import HLMConfig, _to_hlm
+from dftracer.analyzer.traces.hlm import HLMConfig, _to_hlm
 from dftracer.utils import DataFrame
 
 from .test_hybrid_profiles import TRACE_CONTENT, _write_trace_lines, make_analyzer

@@ -18,7 +18,7 @@ Comparing the two paths end to end is the only check that catches those.
 import pathlib
 import pytest
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from pandas.testing import assert_frame_equal
 
 
@@ -41,20 +41,18 @@ def _analyze(
     tmp_path: pathlib.Path, trace_path: str, cluster, view_materialize_max_bytes: int, checkpoint: bool = False
 ):
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={PRESET}",
+        f"preset={PRESET}",
         f"analyzer.checkpoint={checkpoint}",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         f"analyzer.view_materialize_max_bytes={view_materialize_max_bytes}",
         "cluster=external",
         "cluster.restart_on_connect=False",
         f"cluster.scheduler_address={cluster.scheduler_address}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         "view_types=[time_range,proc_name]",
     ]
-    dfa = init_with_hydra(hydra_overrides=overrides)
+    dfa = init_analyzer(overrides)
     try:
         result = dfa.analyze_trace()
         return {key: view.to_pandas(nullable=True) for key, view in result.flat_views.items()}

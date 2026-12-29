@@ -1,11 +1,9 @@
 """Preset, layer and logical-view strings give the same result on library frames as pandas eval."""
 
-import dataclasses as dc
-
 import pandas as pd
 import pytest
-from dftracer.analyzer import config
 from dftracer.analyzer.frames.expr import evaluate, query
+from dftracer.analyzer.presets import Preset, preset_names, resolve_preset
 from dftracer.utils import DataFrame, Series
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
@@ -31,20 +29,13 @@ ROWS = {
 
 def _preset_strings() -> list[str]:
     out = set()
-    for cls in vars(config).values():
-        if not (isinstance(cls, type) and issubclass(cls, config.AnalyzerPresetConfig) and dc.is_dataclass(cls)):
-            continue
-        fields = {f.name: f for f in dc.fields(cls)}
-        for name in ("layer_defs", "derived_metrics", "logical_views"):
-            factory = fields[name].default_factory
-            if factory is dc.MISSING:
-                continue
-            for value in factory().values():
-                if isinstance(value, str):
-                    out.add(value)
-                elif isinstance(value, dict):
-                    out.update(v for v in value.values() if isinstance(v, str))
-    return sorted(out)
+    for name in preset_names():
+        preset = resolve_preset(Preset(extends=name))
+        for layer in preset.layers.values():
+            out.update([layer.where, *layer.all_metrics.values()])
+        for views in preset.logical_views.values():
+            out.update(views.values())
+    return sorted(out - {None})
 
 
 def _same(native, expected: pd.Series, strict: bool = False) -> None:
@@ -258,7 +249,7 @@ def test_string_comparisons_treat_a_missing_value_as_unequal_like_pandas():
 
 
 def test_expression_names_lists_the_columns_an_expression_reads():
-    from dftracer.analyzer.frames.expr import expression_names
+    from dftracer.analyzer.frames.expr_syntax import expression_names
 
     assert expression_names('cat == "posix" & io_cat.isin([1, 2]) & x == @x') == {"cat", "io_cat", "x"}
     assert expression_names("y = a + b") == {"a", "b"}

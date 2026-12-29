@@ -8,7 +8,8 @@ from dftracer.utils import DataFrame, DType, Series, col
 
 from ..analysis_utils import nan_as_null
 from ..constants import VIEW_TYPES
-from .expr import evaluate, expression_names
+from .expr import evaluate
+from .expr_syntax import expression_names
 from .view import _as_lists
 
 _SET_VALUES = "__values"

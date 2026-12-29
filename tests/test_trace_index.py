@@ -1,10 +1,11 @@
 """`TraceIndex.resolve` reads only the file system; `ensure` builds the index."""
 
 import os
+import pathlib
 
 import pandas as pd
 import pytest
-from dftracer.analyzer.trace_index import TraceIndex
+from dftracer.analyzer.traces.index import TraceIndex
 
 from .test_file_grain import _write_trace
 
@@ -45,6 +46,19 @@ def test_ensure_builds_the_index(trace_copy):
     assert os.path.isdir(index.index_dir)
 
 
+def test_index_in_process_finishes_an_interrupted_merge(tmp_path, trace_copy, monkeypatch):
+    """Only the distributed build merges the shards that `shards.json` names."""
+    calls = []
+    target = "dftracer.analyzer.traces.index.build_index_distributed"
+    monkeypatch.setattr(target, lambda *args, **kwargs: calls.append(kwargs["client"]))
+    index = TraceIndex.resolve(trace_copy("dftracer-posix"), None)
+    index.ensure(time_interval_ms=1000.0)
+    assert calls == []
+    pathlib.Path(index.index_dir, "shards.json").write_text("{}")
+    index.ensure(time_interval_ms=1000.0)
+    assert calls == [None]
+
+
 def test_trace_files_lists_only_what_the_indexer_reads(tmp_path):
     (tmp_path / "a.pfw.gz").write_bytes(b"")
     (tmp_path / "b.pfw").write_text("")
@@ -53,7 +67,7 @@ def test_trace_files_lists_only_what_the_indexer_reads(tmp_path):
 
 
 def test_detect_preset_ignores_plain_pfw_files(tmp_path):
-    from dftracer.analyzer.utils.preset_utils import detect_preset
+    from dftracer.analyzer.presets import detect_preset
 
     (tmp_path / "b.pfw").write_text('{"ph":"X","name":"read","cat":"POSIX","pid":1,"tid":1,"ts":1,"dur":1}\n')
     with pytest.raises(FileNotFoundError, match="No matching"):
@@ -61,22 +75,20 @@ def test_detect_preset_ignores_plain_pfw_files(tmp_path):
 
 
 def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_path, dask_cluster):
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
 
     trace_path = _write_trace(tmp_path / "traces")
 
     def run():
-        dfa = init_with_hydra(
-            hydra_overrides=[
-                "analyzer=dftracer",
-                "analyzer/preset=auto",
+        dfa = init_analyzer(
+            [
+                "preset=auto",
                 "analyzer.checkpoint=True",
                 f"analyzer.checkpoint_dir={trace_path}",
                 "cluster=external",
                 "cluster.restart_on_connect=True",
                 f"cluster.scheduler_address={dask_cluster.scheduler_address}",
-                f"hydra.run.dir={tmp_path}",
-                f"hydra.runtime.output_dir={tmp_path}",
+                f"run_dir={tmp_path}",
                 f"trace_path={trace_path}",
                 "view_types=[time_range]",
             ]
@@ -94,17 +106,15 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
 
 def _analyze_in_process(trace_path, checkpoint_dir, run_dir, *overrides, preset="posix"):
     """The result of a run with checkpoints and no cluster."""
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
 
-    dfa = init_with_hydra(
-        hydra_overrides=[
-            "analyzer=dftracer",
-            f"analyzer/preset={preset}",
+    dfa = init_analyzer(
+        [
+            f"preset={preset}",
             "analyzer.checkpoint=True",
             f"analyzer.checkpoint_dir={checkpoint_dir}",
             "cluster=none",
-            f"hydra.run.dir={run_dir}",
-            f"hydra.runtime.output_dir={run_dir}",
+            f"run_dir={run_dir}",
             f"trace_path={trace_path}",
             *overrides,
         ]
