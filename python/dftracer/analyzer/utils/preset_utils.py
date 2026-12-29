@@ -4,7 +4,7 @@ import structlog
 from dftracer.utils.trace import TraceViewer
 
 from ..config import PRESET_CONFIGS, AnalyzerPresetConfig, AnalyzerPresetConfigPOSIX, Config
-from ..trace_index import TraceIndex
+from ..traces.index import TraceIndex
 
 logger = structlog.get_logger()
 

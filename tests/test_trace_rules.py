@@ -1,7 +1,7 @@
 """`TraceRules` transforms on small frames."""
 
 import pytest
-from dftracer.analyzer.trace_rules import DEFAULT_TRACE_RULES, TraceRules, drop_matching_files
+from dftracer.analyzer.traces.rules import DEFAULT_TRACE_RULES, TraceRules, drop_matching_files
 from dftracer.utils import DataFrame, Series
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]

@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 
 from dftracer.utils import DataFrame, Series
 
-from .analysis_utils import floor_divide
-from .trace_index import TraceRun
-from .trace_rules import TraceRules, apply_cat_suffix, drop_matching_files
+from ..analysis_utils import floor_divide
+from .index import TraceRun
+from .rules import TraceRules, apply_cat_suffix, drop_matching_files
 from .typed_read import CALL_COUNT_KEYS, compose_proc_name, concat_frames, merge_profiles, split_records
 
 # file_name is the DFAnalyzer full path, so it maps to file_path.

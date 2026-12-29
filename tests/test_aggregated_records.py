@@ -8,9 +8,9 @@ from dask.distributed import Client, LocalCluster
 from dftracer.analyzer.analyzer import Analyzer
 from dftracer.analyzer.cluster import NullClient
 from dftracer.analyzer.dftracer import DFTracerAnalyzer
-from dftracer.analyzer.trace_hlm import HLMConfig, hlm
-from dftracer.analyzer.trace_index import TraceRun, aggregation_config
-from dftracer.analyzer.typed_read import ReadSettings, merge_profiles, read_frames
+from dftracer.analyzer.traces.hlm import HLMConfig, hlm
+from dftracer.analyzer.traces.index import TraceRun, aggregation_config
+from dftracer.analyzer.traces.typed_read import ReadSettings, merge_profiles, read_frames
 from dftracer.utils import DataFrame
 from dftracer.utils.index import Indexer
 from structlog.testing import capture_logs

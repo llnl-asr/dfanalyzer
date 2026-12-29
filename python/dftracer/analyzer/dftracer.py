@@ -14,10 +14,10 @@ from .analysis_utils import floor_divide
 from .analyzer import Analyzer, PartitionedRecords
 from .frames.expr import query
 from .frames.view import aggregate_view
-from .trace_hlm import HLMConfig, hlm
-from .trace_index import TraceIndex, TraceRun, aggregation_config
-from .trace_rules import DEFAULT_TRACE_RULES, TraceRules
-from .typed_read import (
+from .traces.hlm import HLMConfig, hlm
+from .traces.index import TraceIndex, TraceRun, aggregation_config
+from .traces.rules import DEFAULT_TRACE_RULES, TraceRules
+from .traces.typed_read import (
     ReadFrames,
     ReadSettings,
     proc_names,

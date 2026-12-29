@@ -1,6 +1,6 @@
 import pytest
 
-from dftracer.analyzer.fact_rules import FactRuleValidationError, build_fact_rule
+from dftracer.analyzer.facts.rules import FactRuleValidationError, build_fact_rule
 
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]

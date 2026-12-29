@@ -5,7 +5,7 @@ import math
 import pytest
 from dftracer.utils import Series
 
-from dftracer.analyzer.scoring import normalize_slope
+from dftracer.analyzer.facts.scoring import normalize_slope
 from dftracer.analyzer.types import (
     AnalysisFact, FactEnvelope, FactScope, FactSeverity, FactWindow,
 )

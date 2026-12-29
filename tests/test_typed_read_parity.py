@@ -23,8 +23,8 @@ def _read(files, idx, client=None, **settings):
     """`read_frames` on `files` as pandas {events, profiles, system}, an absent family as an empty frame."""
     import pandas as pd
     from dftracer.analyzer.cluster import NullClient
-    from dftracer.analyzer.trace_index import TraceRun
-    from dftracer.analyzer.typed_read import ReadSettings, read_frames
+    from dftracer.analyzer.traces.index import TraceRun
+    from dftracer.analyzer.traces.typed_read import ReadSettings, read_frames
     from dftracer.utils import DataFrame
 
     run = TraceRun(tuple(files), idx, client or NullClient())
@@ -52,8 +52,8 @@ def test_workers_return_library_frames(tmp_path):
     """Each worker sends {events, profiles, system} as library frames (or None),
     so the driver concatenates them natively."""
     from dftracer.analyzer.cluster import NullClient
-    from dftracer.analyzer.trace_index import TraceRun, aggregation_config
-    from dftracer.analyzer.typed_read import ReadSettings, submit_typed_read
+    from dftracer.analyzer.traces.index import TraceRun, aggregation_config
+    from dftracer.analyzer.traces.typed_read import ReadSettings, submit_typed_read
     from dftracer.utils import DataFrame
 
     files = [str(tmp_path / f"t{k}.pfw.gz") for k in range(2)]
@@ -86,7 +86,7 @@ def test_read_maps_all_three_to_dfanalyzer_schema(tmp_path):
     pytest.importorskip("pyarrow")
     import gzip
 
-    from dftracer.analyzer.trace_index import aggregation_config
+    from dftracer.analyzer.traces.index import aggregation_config
 
     p = str(tmp_path / "t.pfw.gz")
     with gzip.open(p, "wt") as f:
@@ -133,7 +133,7 @@ def test_read_distributed_matches_single_node(tmp_path):
     import gzip
 
     from dask.distributed import Client, LocalCluster
-    from dftracer.analyzer.trace_index import aggregation_config
+    from dftracer.analyzer.traces.index import aggregation_config
 
     p = str(tmp_path / "t.pfw.gz")
     with gzip.open(p, "wt") as f:
@@ -175,8 +175,8 @@ def test_read_folds_files_into_buckets(tmp_path):
     additive metrics and the global extremes, and still emits the file columns
     (empty) that dfanalyzer's dask meta declares."""
     pytest.importorskip("pyarrow")
-    from dftracer.analyzer.trace_index import aggregation_config
-    from dftracer.analyzer.typed_read import typed_group_keys
+    from dftracer.analyzer.traces.index import aggregation_config
+    from dftracer.analyzer.traces.typed_read import typed_group_keys
 
     n_files = 8
     p = str(tmp_path / "t.pfw.gz")
@@ -222,7 +222,7 @@ def test_profile_on_a_bucket_boundary_keeps_its_bucket(tmp_path):
     pytest.importorskip("pyarrow")
     import gzip
 
-    from dftracer.analyzer.trace_index import aggregation_config
+    from dftracer.analyzer.traces.index import aggregation_config
 
     p = str(tmp_path / "t.pfw.gz")
     with gzip.open(p, "wt") as f:
@@ -244,9 +244,9 @@ if sys.argv[3] == "block":
     sys.modules["pyarrow"] = None
 
 from dftracer.analyzer.cluster import NullClient
-from dftracer.analyzer.trace_hlm import HLMConfig, hlm
-from dftracer.analyzer.trace_index import TraceRun, aggregation_config
-from dftracer.analyzer.typed_read import ReadSettings, read_frames
+from dftracer.analyzer.traces.hlm import HLMConfig, hlm
+from dftracer.analyzer.traces.index import TraceRun, aggregation_config
+from dftracer.analyzer.traces.typed_read import ReadSettings, read_frames
 from dftracer.utils.index import Indexer
 
 path, idx = sys.argv[1], sys.argv[2]

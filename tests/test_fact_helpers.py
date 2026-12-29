@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from dftracer.analyzer.fact_engine import FACT_HELPERS, _eval_expr
-from dftracer.analyzer.fact_rules import build_fact_rule
+from dftracer.analyzer.facts.engine import FACT_HELPERS, _eval_expr
+from dftracer.analyzer.facts.rules import build_fact_rule
 from dftracer.analyzer.utils.yaml_utils import load_yaml
 from dftracer.utils import DataFrame, Series
 

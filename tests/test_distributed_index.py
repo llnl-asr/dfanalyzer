@@ -16,8 +16,8 @@ pytest.importorskip("pyarrow")
 
 from dftracer.analyzer.cluster import NullClient  # noqa: E402
 from dftracer.analyzer.dftracer import DFTracerAnalyzer  # noqa: E402
-from dftracer.analyzer.trace_index import TraceRun, aggregation_config, build_index_distributed  # noqa: E402
-from dftracer.analyzer.typed_read import ReadSettings, read_frames  # noqa: E402
+from dftracer.analyzer.traces.index import TraceRun, aggregation_config, build_index_distributed  # noqa: E402
+from dftracer.analyzer.traces.typed_read import ReadSettings, read_frames  # noqa: E402
 from dftracer.utils.index import Indexer  # noqa: E402
 
 

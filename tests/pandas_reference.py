@@ -29,7 +29,7 @@ from dftracer.analyzer.constants import (
     SIZE_BINS,
 )
 from dftracer.analyzer.dftracer import SYSTEM_OUTPUT_COLUMNS
-from dftracer.analyzer.metrics import _find_metric_pairs
+from dftracer.analyzer.frames.metrics import _find_metric_pairs
 from dftracer.analyzer.types import MetricBoundaries
 
 if TYPE_CHECKING:

@@ -4,7 +4,7 @@ import os
 
 import pandas as pd
 import pytest
-from dftracer.analyzer.trace_index import TraceIndex
+from dftracer.analyzer.traces.index import TraceIndex
 
 from .test_file_grain import _write_trace
 

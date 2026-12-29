@@ -13,15 +13,15 @@ from dftracer.utils import DataFrame, Series
 from dftracer.utils import col as column
 from dftracer.utils.trace import IndexRecords
 
-from .analysis_utils import floor_divide, frame_nbytes
-from .cluster import gather_within_budget
-from .trace_index import CALL_COUNT_ARGS
-from .trace_rules import drop_matching_files
+from ..analysis_utils import floor_divide, frame_nbytes
+from ..cluster import gather_within_budget
+from .index import CALL_COUNT_ARGS
+from .rules import drop_matching_files
 
 if TYPE_CHECKING:
     from dask.distributed import Future
 
-    from .trace_index import TraceRun
+    from .index import TraceRun
 
 
 _VIEW_METRIC_AGGS = (

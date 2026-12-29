@@ -776,7 +776,7 @@ def test_reconcile_with_empty_sides():
 @pytest.mark.parametrize("empty", ["profile", "trace"])
 def test_reconcile_keeps_a_set_column_only_one_side_has(empty):
     """The side without the set column is empty, so the concat must still find one column type."""
-    from dftracer.analyzer.trace_hlm import HLMConfig, _to_hlm
+    from dftracer.analyzer.traces.hlm import HLMConfig, _to_hlm
 
     sets = [{"/a", "/b"}, {"/a"}, None]
     trace = _rows(TRACE_ROWS).assign(file_name=pd.Series(sets, dtype=object).to_numpy())

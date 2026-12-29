@@ -123,7 +123,7 @@ def test_set_file_dir_and_pattern_match_the_pandas_map():
 
 def test_read_memory_budget_counts_the_index():
     from dftracer.analyzer.analysis_utils import frame_nbytes
-    from dftracer.analyzer.typed_read import _frames_nbytes
+    from dftracer.analyzer.traces.typed_read import _frames_nbytes
 
     plain = DataFrame.from_dict({"k": Series(["a" * 100, "b" * 100]), "v": Series([1, 2], dtype="int64")})
     indexed = plain.set_index(["k"])
@@ -145,7 +145,7 @@ def test_read_memory_budget_counts_the_index():
 def test_proc_name_falls_back_like_the_pandas_read_path(host, host_hash, expected):
     """An empty or missing host name takes the host hash, then ``unknown``, as the pandas read path did."""
     from dftracer.analyzer.dftracer import DFTracerAnalyzer
-    from dftracer.analyzer.typed_read import compose_proc_name
+    from dftracer.analyzer.traces.typed_read import compose_proc_name
 
     pid, tid = Series([7], dtype="int64"), Series([8], dtype="int64")
     traces = DataFrame.from_dict(

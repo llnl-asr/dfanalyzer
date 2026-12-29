@@ -286,7 +286,7 @@ def _assert_matches_pandas(got, expected):
 
 class TestStandardizeSystemParity:
     def test_matches_pandas_on_the_system_trace(self, dask_client, tmp_path, trace_copy):
-        from dftracer.analyzer.typed_read import read_frames
+        from dftracer.analyzer.traces.typed_read import read_frames
 
         from . import pandas_reference
 

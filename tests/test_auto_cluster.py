@@ -22,7 +22,8 @@ import weakref
 import pytest
 from dask.distributed import Client, LocalCluster
 from dftracer.analyzer import cluster as cluster_module
-from dftracer.analyzer import init_analyzer, trace_index
+from dftracer.analyzer import init_analyzer
+from dftracer.analyzer.traces import index as trace_index
 from dftracer.analyzer.cluster import AutoClient, AutoCluster
 from pandas.testing import assert_frame_equal
 

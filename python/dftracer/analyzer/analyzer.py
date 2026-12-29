@@ -23,7 +23,7 @@ from .analysis_utils import (
 from .checkpoint_table import FORMAT_TAG, read_table, write_table
 from .cluster import AutoClient, NullClient
 from .config import CHECKPOINT_VIEWS, AnalyzerPresetConfig, FactsConfig
-from .fact_engine import FactPipeline
+from .facts.engine import FactPipeline
 from .constants import (
     COL_COUNT,
     COL_FILE_NAME,
