@@ -1,12 +1,16 @@
+import copy
 import dataclasses as dc
 import logging
+import os
 import socket
-from hydra.core.config_store import ConfigStore
-from hydra.conf import HelpConf, JobConf
-from omegaconf import MISSING
-from typing import Any, Dict, List, Optional
+import time
+import warnings
+from pydantic import ConfigDict, NonNegativeInt, PositiveFloat, PositiveInt
+from pydantic.dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Literal, Optional
 
 from .constants import COL_TIME_RANGE
+from .overrides import ConfigError, apply_overrides
 from .types import ViewMetricBoundaries
 from .utils.env_utils import get_bool_env_var, get_int_env_var
 
@@ -28,27 +32,31 @@ DERIVED_POSIX_METRICS = {
 DERIVED_POSIX_SIZE_METRICS = ('data', 'read', 'write')
 
 
-@dc.dataclass
+# Values are checked when a config is made and when a field is set, and unknown fields are refused.
+_CHECKED = ConfigDict(extra="forbid", validate_assignment=True, defer_build=True)
+
+
+@dataclass(config=_CHECKED)
 class AnalyzerPresetConfig:
     additional_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(default_factory=dict)
     async_layers: Optional[List[str]] = dc.field(default_factory=list)
     # Discover distinct `cat` values at runtime and build one layer per category.
     auto_layers_by_category: Optional[bool] = False
     derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(default_factory=dict)
-    layer_defs: Dict[str, Optional[str]] = MISSING
+    layer_defs: Dict[str, Optional[str]] = dc.field(default_factory=dict)
     layer_deps: Optional[Dict[str, Optional[str]]] = dc.field(default_factory=dict)
     logical_views: Optional[Dict[str, Dict[str, Optional[str]]]] = dc.field(default_factory=dict)
-    name: str = MISSING
+    name: str = ""
     size_derived_metrics: Optional[Dict[str, List[str]]] = dc.field(default_factory=dict)
     size_layers: Optional[List[str]] = dc.field(default_factory=list)
     unscored_metrics: Optional[List[str]] = dc.field(default_factory=list)
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class AnalyzerPresetConfigPOSIX(AnalyzerPresetConfig):
     derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(
         default_factory=lambda: {
-            'posix': DERIVED_POSIX_METRICS,
+            'posix': dict(DERIVED_POSIX_METRICS),
         }
     )
     layer_defs: Dict[str, Optional[str]] = dc.field(
@@ -78,7 +86,7 @@ class AnalyzerPresetConfigPOSIX(AnalyzerPresetConfig):
     size_layers: Optional[List[str]] = dc.field(default_factory=lambda: ['posix'])
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class AnalyzerPresetConfigAuto(AnalyzerPresetConfig):
     """Catch-all preset: an ``app`` boundary layer plus one auto-discovered
     layer per distinct ``cat`` in the trace. Scored on operations/second."""
@@ -106,7 +114,7 @@ class AnalyzerPresetConfigAuto(AnalyzerPresetConfig):
     name: str = "auto"
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class AnalyzerPresetConfigDLIO(AnalyzerPresetConfig):
     async_layers: Optional[List[str]] = dc.field(
         default_factory=lambda: [
@@ -140,14 +148,14 @@ class AnalyzerPresetConfigDLIO(AnalyzerPresetConfig):
                 'preprocess': 'func_name.str.contains(".preprocess")',
                 'sample': 'func_name.str.contains(".get_sample")',
             },
-            'posix': DERIVED_POSIX_METRICS,
-            'reader_posix': DERIVED_POSIX_METRICS,
+            'posix': dict(DERIVED_POSIX_METRICS),
+            'reader_posix': dict(DERIVED_POSIX_METRICS),
             # 'reader_posix_lustre': DERIVED_POSIX_METRICS,
             # 'reader_posix_ssd': DERIVED_POSIX_METRICS,
-            'checkpoint_posix': DERIVED_POSIX_METRICS,
+            'checkpoint_posix': dict(DERIVED_POSIX_METRICS),
             # 'checkpoint_posix_lustre': DERIVED_POSIX_METRICS,
             # 'checkpoint_posix_ssd': DERIVED_POSIX_METRICS,
-            'other_posix': DERIVED_POSIX_METRICS,
+            'other_posix': dict(DERIVED_POSIX_METRICS),
             # 'other_posix_lustre': DERIVED_POSIX_METRICS,
             # 'other_posix_ssd': DERIVED_POSIX_METRICS,
         }
@@ -229,7 +237,7 @@ class AnalyzerPresetConfigDLIO(AnalyzerPresetConfig):
     unscored_metrics: Optional[List[str]] = dc.field(default_factory=list)
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class AnalyzerPresetConfigAI(AnalyzerPresetConfigDLIO):
     derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(
         default_factory=lambda: {
@@ -252,10 +260,10 @@ class AnalyzerPresetConfigAI(AnalyzerPresetConfigDLIO):
                 'preprocess': 'func_name.str.contains(".preprocess")',
                 'sample': 'func_name.str.contains(".get_sample")',
             },
-            'posix': DERIVED_POSIX_METRICS,
-            'reader_posix': DERIVED_POSIX_METRICS,
-            'checkpoint_posix': DERIVED_POSIX_METRICS,
-            'other_posix': DERIVED_POSIX_METRICS,
+            'posix': dict(DERIVED_POSIX_METRICS),
+            'reader_posix': dict(DERIVED_POSIX_METRICS),
+            'checkpoint_posix': dict(DERIVED_POSIX_METRICS),
+            'other_posix': dict(DERIVED_POSIX_METRICS),
         }
     )
     layer_defs: Dict[str, Optional[str]] = dc.field(
@@ -304,55 +312,52 @@ class AnalyzerPresetConfigAI(AnalyzerPresetConfigDLIO):
     name: str = "ai"
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class AnalyzerConfig:
     checkpoint: Optional[bool] = True
-    checkpoint_dir: Optional[str] = "${hydra:run.dir}/checkpoints"
-    profile_distribution: Optional[str] = "uniform"
-    profile_time_granularity: Optional[float] = 5
-    preset: Optional[AnalyzerPresetConfig] = MISSING
+    checkpoint_dir: Optional[str] = None  # None => "<run_dir>/checkpoints"
+    profile_distribution: Literal["uniform", "weighted"] = "uniform"
+    profile_time_granularity: Optional[PositiveFloat] = 5.0
+    preset: Optional[AnalyzerPresetConfig] = None  # None => detected from the trace
     quantile_stats: Optional[bool] = False
     time_approximate: Optional[bool] = True
-    time_granularity: Optional[float] = MISSING
-    time_resolution: Optional[float] = MISSING
+    time_granularity: PositiveFloat = 1.0
+    time_resolution: PositiveFloat = 1e6
     time_sliced: Optional[bool] = False
     # Compute a layer's views in this process when its main view is provably smaller
     # than this. The per-view Dask machinery costs seconds regardless of size,
     # and these frames are routinely a few hundred rows. 0 keeps everything on
     # Dask, which is also how to exercise that path in tests.
-    view_materialize_max_bytes: Optional[int] = 256 * 1024**2
+    view_materialize_max_bytes: NonNegativeInt = 256 * 1024**2
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class DFTracerAnalyzerConfig(AnalyzerConfig):
-    _target_: str = "dftracer.analyzer.dftracer.DFTracerAnalyzer"
     assign_epochs: Optional[bool] = False
-    time_granularity: Optional[float] = 1
-    time_resolution: Optional[float] = 1e6
     # When trace_path points at a dftracer_organize output dir (has manifest.json),
     # restrict loading to these groups. None or empty means "read everything".
     trace_groups: Optional[List[str]] = None
 
 
-@dc.dataclass
+def _default_local_directory() -> str:
+    root = os.environ.get("DFTRACER_DASK_LOCAL_DIR", os.environ.get("TMPDIR", "/tmp"))
+    return f"{root}/dftracer-{os.environ.get('USER', 'anon')}/0"
+
+
+@dataclass(config=_CHECKED)
 class ClusterConfig:
     # Dask worker scratch dir, overridable via DFTRACER_DASK_LOCAL_DIR (then
-    # TMPDIR, then /tmp), under a per-job/user/run subpath.
-    local_directory: Optional[str] = (
-        "${oc.env:DFTRACER_DASK_LOCAL_DIR,${oc.env:TMPDIR,/tmp}}"
-        "/${oc.select:hydra.job.name,dftracer}-${oc.env:USER,anon}"
-        "/${oc.select:hydra.job.id,0}"
-    )
+    # TMPDIR, then /tmp), under a per-user subpath.
+    local_directory: Optional[str] = dc.field(default_factory=_default_local_directory)
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class ExternalClusterConfig(ClusterConfig):
-    _target_: str = "dftracer.analyzer.cluster.ExternalCluster"
     restart_on_connect: Optional[bool] = False
-    scheduler_address: Optional[str] = MISSING
+    scheduler_address: Optional[str] = None  # required
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class AutoClusterConfig(ClusterConfig):
     """Start in this process, and fall back to a local cluster if the trace is big.
 
@@ -369,20 +374,19 @@ class AutoClusterConfig(ClusterConfig):
     size varies about twentyfold, so no threshold on file size predicts this.
     """
 
-    _target_: str = "dftracer.analyzer.cluster.AutoCluster"
     # Aggregated frame bytes, not trace bytes on disk. Generous next to what the
     # fixtures produce (under a megabyte), while staying well inside the memory
     # a single process can hold as frames.
-    max_bytes: int = 256 * 1024 * 1024
+    max_bytes: NonNegativeInt = 256 * 1024 * 1024
     # Used only if the budget is exceeded and a cluster has to be started.
     host: Optional[str] = None
     memory_limit: Optional[int] = None
-    n_workers: Optional[int] = None
+    n_workers: Optional[PositiveInt] = None
     processes: Optional[bool] = True
     silence_logs: Optional[int] = logging.CRITICAL
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class InProcessClusterConfig(ClusterConfig):
     """Run the analysis in this process, with no scheduler and no workers.
 
@@ -398,57 +402,58 @@ class InProcessClusterConfig(ClusterConfig):
     whole trace is read here rather than staying spread across workers.
     """
 
-    _target_: str = "dftracer.analyzer.cluster.InProcessCluster"
     local_directory: Optional[str] = None
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class JobQueueClusterSchedulerConfig:
     dashboard_address: Optional[str] = None
     host: Optional[str] = dc.field(default_factory=socket.gethostname)
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class JobQueueClusterConfig(ClusterConfig):
-    cores: int = 16  # ncores
+    cores: PositiveInt = 16  # ncores
     death_timeout: Optional[int] = 60
+    # Further arguments of the cluster class, set with `+cluster.<name>=<value>`.
+    extra: Dict[str, Any] = dc.field(default_factory=dict)
     job_directives_skip: Optional[List[str]] = dc.field(default_factory=list)
     job_extra_directives: Optional[List[str]] = dc.field(default_factory=list)
     log_directory: Optional[str] = ""
     memory: Optional[str] = None
-    processes: Optional[int] = 1  # nnodes
+    processes: Optional[PositiveInt] = 1  # nnodes
     scheduler_options: Optional[JobQueueClusterSchedulerConfig] = dc.field(
         default_factory=JobQueueClusterSchedulerConfig
     )
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class LocalClusterConfig(ClusterConfig):
-    _target_: str = "dask.distributed.LocalCluster"
+    # Further arguments of `LocalCluster`, set with `+cluster.<name>=<value>`.
+    extra: Dict[str, Any] = dc.field(default_factory=dict)
     host: Optional[str] = None
     memory_limit: Optional[int] = None
-    n_workers: Optional[int] = None
+    n_workers: Optional[PositiveInt] = None
     processes: Optional[bool] = True
     silence_logs: Optional[int] = logging.CRITICAL
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class LSFClusterConfig(JobQueueClusterConfig):
-    _target_: str = "dask_jobqueue.LSFCluster"
     use_stdin: Optional[bool] = True
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class PBSClusterConfig(JobQueueClusterConfig):
-    _target_: str = "dask_jobqueue.PBSCluster"
+    pass
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class SLURMClusterConfig(JobQueueClusterConfig):
-    _target_: str = "dask_jobqueue.SLURMCluster"
+    pass
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class OutputConfig:
     compact: Optional[bool] = False
     name: Optional[str] = ""
@@ -456,110 +461,75 @@ class OutputConfig:
     view_names: Optional[List[str]] = dc.field(default_factory=list)
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class ConsoleOutputConfig(OutputConfig):
-    _target_: str = "dftracer.analyzer.output.ConsoleOutput"
     show_debug: Optional[bool] = False
     show_header: Optional[bool] = True
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class JSONOutputConfig(OutputConfig):
-    _target_: str = "dftracer.analyzer.output.JSONOutput"
     file_path: Optional[str] = ""
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class CSVOutputConfig(OutputConfig):
-    _target_: str = "dftracer.analyzer.output.CSVOutput"
+    pass
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class SQLiteOutputConfig(OutputConfig):
-    _target_: str = "dftracer.analyzer.output.SQLiteOutput"
     run_db_path: Optional[str] = ""
 
 
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class FileOutputConfig(OutputConfig):
-    _target_: str = "dftracer.analyzer.output.FileOutput"
     path: str = ""
 
 
-@dc.dataclass
-class CustomJobConfig(JobConf):
-    name: str = "dftracer.analyzer"
-
-
-@dc.dataclass
-class CustomHelpConfig(HelpConf):
-    app_name: str = "DFAnalyzer"
-    header: str = "${hydra:help.app_name}: Data Flow Analyzer"
-    footer: str = dc.field(
-        default_factory=lambda: """
-Powered by Hydra (https://hydra.cc)
-
-Use --hydra-help to view Hydra specific help
-    """.strip()
-    )
-    template: str = dc.field(
-        default_factory=lambda: """
-${hydra:help.header}
-
-== Configuration groups ==
-
-Compose your configuration from those groups (group=option)
-
-$APP_CONFIG_GROUPS
-== Config ==
-
-Override anything in the config (foo.bar=value)
-
-$CONFIG
-${hydra:help.footer}
-    """.strip()
-    )
-
-
-@dc.dataclass
+@dataclass(config=_CHECKED)
 class FactsConfig:
     enabled: bool = False
-    eval_mode: str = "rule"  # how facts are built: 'rule' (YAML conditions) | 'metric' (metric-score driven)
+    eval_mode: Literal["rule", "metric"] = "rule"  # how facts are built: 'rule' (YAML conditions) | 'metric' (metric-score driven)
     eval_rule_file: str = ""  # consulted when eval_mode == 'rule'
     emit_flat_views: bool = True
-    emit_mode: str = "aggregate"  # fact granularity: 'aggregate' (per-view rollup) | 'detail' (per-entity)
+    emit_mode: Literal["aggregate", "detail"] = "aggregate"  # fact granularity: 'aggregate' (per-view rollup) | 'detail' (per-entity)
     strict_time_semantics: bool = True
     allow_mixed_time_aggregates: bool = False
 
 
-@dc.dataclass
+def _default_run_dir() -> str:
+    return time.strftime("outputs/%Y-%m-%d/%H-%M-%S")
+
+
+@dataclass(config=_CHECKED)
 class Config:
-    defaults: List[Any] = dc.field(
-        default_factory=lambda: [
-            {"analyzer": "dftracer"},
-            {"analyzer/preset": "posix"},
-            {"hydra/job": "custom"},
-            {"cluster": "auto"},
-            {"output": "console"},
-            "_self_",
-            {"override hydra/help": "custom"},
-        ]
-    )
-    analyzer: AnalyzerConfig = MISSING
-    cluster: ClusterConfig = MISSING
+    analyzer: AnalyzerConfig = dc.field(default_factory=DFTracerAnalyzerConfig)
+    cluster: ClusterConfig = dc.field(default_factory=AutoClusterConfig)
     debug: Optional[bool] = False
     facts: FactsConfig = dc.field(default_factory=FactsConfig)
     exclude_characteristics: Optional[List[str]] = dc.field(default_factory=list)
     logical_view_types: Optional[bool] = False
     # Level of the dftracer-utils logger on stderr; debug=true overrides it with "debug".
     # dfanalyzer's own log always goes to the log file in the run directory.
-    log_level: str = "warn"
+    log_level: Literal["trace", "debug", "info", "warn", "warning", "error", "off", "none"] = "warn"
     metric_boundaries: Optional[ViewMetricBoundaries] = dc.field(default_factory=dict)
-    output: OutputConfig = MISSING
-    trace_path: str = MISSING
+    output: OutputConfig = dc.field(default_factory=ConsoleOutputConfig)
+    # Holds the log file, and the checkpoints and output files that are given no path.
+    run_dir: str = dc.field(default_factory=_default_run_dir)
+    trace_path: Optional[str] = None
     verbose: Optional[bool] = False
     view_types: Optional[List[str]] = dc.field(default_factory=lambda: [COL_TIME_RANGE])
     unoverlapped_posix_only: Optional[bool] = False
+
+
+@dataclass(config=_CHECKED)
+class ClusterAppConfig:
+    """The config of `dfanalyzer-cluster`."""
+
+    cluster: ClusterConfig = dc.field(default_factory=LocalClusterConfig)
+    debug: Optional[bool] = False
+    verbose: Optional[bool] = False
 
 
 PRESET_CONFIGS = {
@@ -569,27 +539,70 @@ PRESET_CONFIGS = {
     "ai": AnalyzerPresetConfigAI,
 }
 
+# Clusters that `dfanalyzer-cluster` can start.
+CLUSTER_APP_GROUPS = {
+    "cluster": {
+        "local": LocalClusterConfig,
+        "lsf": LSFClusterConfig,
+        "pbs": PBSClusterConfig,
+        "slurm": SLURMClusterConfig,
+    },
+}
 
-def init_hydra_config_store() -> ConfigStore:
-    cs = ConfigStore.instance()
-    cs.store(group="hydra/help", name="custom", node=dc.asdict(CustomHelpConfig()))
-    cs.store(group="hydra/job", name="custom", node=CustomJobConfig)
-    cs.store(name="config", node=Config)
-    cs.store(group="analyzer", name="dftracer", node=DFTracerAnalyzerConfig)
-    cs.store(group="analyzer/preset", name="posix", node=AnalyzerPresetConfigPOSIX)
-    cs.store(group="analyzer/preset", name="auto", node=AnalyzerPresetConfigAuto)
-    cs.store(group="analyzer/preset", name="dlio", node=AnalyzerPresetConfigDLIO)
-    cs.store(group="analyzer/preset", name="ai", node=AnalyzerPresetConfigAI)
-    cs.store(group="cluster", name="auto", node=AutoClusterConfig)
-    cs.store(group="cluster", name="external", node=ExternalClusterConfig)
-    cs.store(group="cluster", name="local", node=LocalClusterConfig)
-    cs.store(group="cluster", name="none", node=InProcessClusterConfig)
-    cs.store(group="cluster", name="lsf", node=LSFClusterConfig)
-    cs.store(group="cluster", name="pbs", node=PBSClusterConfig)
-    cs.store(group="cluster", name="slurm", node=SLURMClusterConfig)
-    cs.store(group="output", name="console", node=ConsoleOutputConfig)
-    cs.store(group="output", name="json", node=JSONOutputConfig)
-    cs.store(group="output", name="csv", node=CSVOutputConfig)
-    cs.store(group="output", name="sqlite", node=SQLiteOutputConfig)
-    cs.store(group="output", name="file", node=FileOutputConfig)
-    return cs
+CONFIG_GROUPS = {
+    "analyzer": {"dftracer": DFTracerAnalyzerConfig},
+    "analyzer/preset": PRESET_CONFIGS,
+    "cluster": {
+        "auto": AutoClusterConfig,
+        "external": ExternalClusterConfig,
+        "none": InProcessClusterConfig,
+        **CLUSTER_APP_GROUPS["cluster"],
+    },
+    "output": {
+        "console": ConsoleOutputConfig,
+        "json": JSONOutputConfig,
+        "csv": CSVOutputConfig,
+        "sqlite": SQLiteOutputConfig,
+        "file": FileOutputConfig,
+    },
+}
+
+_HYDRA_RUN_DIR_KEYS = ("hydra.run.dir", "hydra.runtime.output_dir")
+
+
+def _translate_hydra_overrides(overrides: Iterable[str]) -> List[str]:
+    """Turn the Hydra keys for the run directory into `run_dir`, and refuse the other ones."""
+    translated = []
+    run_dirs = set()
+    for override in overrides:
+        key, _, value = override.lstrip("+~").partition("=")
+        if key in _HYDRA_RUN_DIR_KEYS:
+            run_dirs.add(value)
+            override = f"run_dir={value}"
+        elif key.startswith(("hydra.", "hydra/")):
+            raise ConfigError(f"{override!r}: dfanalyzer no longer uses Hydra; the run directory is set with run_dir=")
+        translated.append(override)
+    if len(run_dirs) > 1:
+        raise ConfigError(f"{' and '.join(_HYDRA_RUN_DIR_KEYS)} differ; set one directory with run_dir=")
+    if run_dirs:
+        warnings.warn(f"{', '.join(_HYDRA_RUN_DIR_KEYS)} are deprecated, use run_dir=", FutureWarning, stacklevel=3)
+    return translated
+
+
+def load_config(overrides: Iterable[str] = ()) -> Config:
+    """The default config with `overrides` applied; see `overrides.py` for their syntax."""
+    return apply_overrides(Config(), _translate_hydra_overrides(overrides), CONFIG_GROUPS)
+
+
+def resolve_config(config: Config) -> Config:
+    """A copy of `config` with the paths that default to the run directory filled in."""
+    config = copy.deepcopy(config)
+    if config.analyzer.checkpoint_dir is None:
+        config.analyzer.checkpoint_dir = f"{config.run_dir}/checkpoints"
+    if isinstance(config.output, JSONOutputConfig) and not config.output.file_path:
+        config.output.file_path = f"{config.run_dir}/dfanalyzer_output.json"
+    if isinstance(config.output, FileOutputConfig) and not config.output.path:
+        config.output.path = config.run_dir
+    if isinstance(config.cluster, ExternalClusterConfig) and not config.cluster.scheduler_address:
+        raise ConfigError("cluster=external needs cluster.scheduler_address=<address>")
+    return config

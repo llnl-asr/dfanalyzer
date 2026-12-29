@@ -22,7 +22,7 @@ import weakref
 import pytest
 from dask.distributed import Client, LocalCluster
 from dftracer.analyzer import cluster as cluster_module
-from dftracer.analyzer import init_with_hydra, trace_index
+from dftracer.analyzer import init_analyzer, trace_index
 from dftracer.analyzer.cluster import AutoClient, AutoCluster
 from pandas.testing import assert_frame_equal
 
@@ -38,8 +38,7 @@ def _overrides(tmp_path: pathlib.Path, trace_path: str, extra):
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         *extra,
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         "view_types=[time_range,proc_name]",
     ]
@@ -47,7 +46,7 @@ def _overrides(tmp_path: pathlib.Path, trace_path: str, extra):
 
 def _analyze(overrides):
     """Run once, returning the flat views and whether a cluster was started."""
-    dfa = init_with_hydra(hydra_overrides=overrides)
+    dfa = init_analyzer(overrides)
     try:
         result = dfa.analyze_trace()
         return (
@@ -95,7 +94,7 @@ def runs(tmp_path_factory, module_trace_copy):
 
 @pytest.mark.smoke
 def test_auto_is_the_default(trace_copy) -> None:
-    dfa = init_with_hydra(hydra_overrides=["analyzer=dftracer", f"trace_path={trace_copy(TRACE_NAME)}"])
+    dfa = init_analyzer(["analyzer=dftracer", f"trace_path={trace_copy(TRACE_NAME)}"])
     try:
         assert isinstance(dfa.cluster, AutoCluster), f"default cluster is {type(dfa.cluster).__name__}"
     finally:
@@ -105,7 +104,7 @@ def test_auto_is_the_default(trace_copy) -> None:
 @pytest.mark.smoke
 def test_auto_adopts_the_entrypoint_client(tmp_path: pathlib.Path, trace_copy) -> None:
     """A self-resolved client cannot promote, so auto would degrade to none."""
-    dfa = init_with_hydra(hydra_overrides=_overrides(tmp_path, trace_copy(TRACE_NAME), ["cluster=auto"]))
+    dfa = init_analyzer(_overrides(tmp_path, trace_copy(TRACE_NAME), ["cluster=auto"]))
     try:
         assert isinstance(dfa.client, AutoClient)
         assert dfa.analyzer.dask_client is dfa.client, "analyzer did not adopt the entrypoint's client"
@@ -216,7 +215,7 @@ def test_none_cluster_ignores_the_ambient_client_for_the_index(
     monkeypatch.setattr(trace_index, "build_index_distributed", spy)
     ambient = Client(LocalCluster(processes=False, n_workers=1, dashboard_address=None))
     try:
-        dfa = init_with_hydra(hydra_overrides=_overrides(tmp_path, trace_copy(TRACE_NAME), ["cluster=none"]))
+        dfa = init_analyzer(_overrides(tmp_path, trace_copy(TRACE_NAME), ["cluster=none"]))
         try:
             dfa.analyze_trace()
         finally:

@@ -3,6 +3,7 @@ from collections.abc import Iterable
 import structlog
 from dftracer.utils.trace import TraceViewer
 
+from ..config import PRESET_CONFIGS, AnalyzerPresetConfig, AnalyzerPresetConfigPOSIX, Config
 from ..trace_index import TraceIndex
 
 logger = structlog.get_logger()
@@ -10,10 +11,6 @@ logger = structlog.get_logger()
 AI_CATEGORIES = frozenset({"ai_root", "pipeline"})
 DLIO_CATEGORIES = frozenset({"reader", "data_loader", "checkpoint", "ai_framework", "dlio_benchmark"})
 POSIX_CATEGORIES = frozenset({"posix", "stdio"})
-
-
-def preset_is_explicit(overrides: Iterable[str]) -> bool:
-    return any(o.lstrip("+~").startswith("analyzer/preset") for o in overrides)
 
 
 def classify_categories(categories: Iterable[str]) -> str:
@@ -39,13 +36,11 @@ def detect_preset(trace_path: str, trace_groups: list[str] | None = None) -> str
     return name
 
 
-def apply_detected_preset(cfg, overrides: Iterable[str]) -> None:
-    """Set ``cfg.analyzer.preset`` from the trace unless the caller chose one."""
-    from omegaconf import OmegaConf
-
-    from ..config import PRESET_CONFIGS
-
-    if preset_is_explicit(overrides) or OmegaConf.is_missing(cfg, "trace_path"):
-        return
-    name = detect_preset(cfg.trace_path, cfg.analyzer.get("trace_groups"))
-    cfg.analyzer.preset = OmegaConf.structured(PRESET_CONFIGS[name])
+def choose_preset(config: Config) -> AnalyzerPresetConfig:
+    """The preset set in `config`, else the one that fits the trace, else posix when there is no trace."""
+    if config.analyzer.preset is not None:
+        return config.analyzer.preset
+    if config.trace_path is None:
+        return AnalyzerPresetConfigPOSIX()
+    trace_groups = getattr(config.analyzer, "trace_groups", None)
+    return PRESET_CONFIGS[detect_preset(config.trace_path, trace_groups)]()

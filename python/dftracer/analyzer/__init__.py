@@ -1,21 +1,21 @@
-from importlib.metadata import PackageNotFoundError, version
+import copy
+import dataclasses as dc
 import structlog
+import warnings
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from distributed import Client
-from hydra import compose, initialize
-from hydra.core.hydra_config import DictConfig, HydraConfig
-from hydra.utils import instantiate
-from omegaconf import OmegaConf
-from typing import Callable, Dict, List, Union, Optional
+from importlib.metadata import PackageNotFoundError, version
+from typing import Callable, Dict, Iterable, List, Optional, Union, cast
 
 from .analyzer import Analyzer
-from .cluster import AutoClient, AutoCluster, ClusterType, ExternalCluster, InProcessCluster, NullClient, connect_external
-from .config import init_hydra_config_store
+from .cluster import ClientType, ClusterType, ExternalCluster, build_cluster, connect_cluster
+from .config import AnalyzerConfig, Config, DFTracerAnalyzerConfig, load_config, resolve_config
 from .dftracer import DFTracerAnalyzer
-from .output import ConsoleOutput, CSVOutput, JSONOutput, SQLiteOutput
+from .output import Output, build_output
+from .overrides import ConfigError
 from .types import ViewType
 from .utils.log_utils import configure_library_logging, configure_logging, log_block
-from .utils.preset_utils import apply_detected_preset
+from .utils.preset_utils import choose_preset
 from .utils.warning_utils import filter_warnings
 
 
@@ -27,17 +27,22 @@ except PackageNotFoundError:
 
 filter_warnings()
 
-AnalyzerType = DFTracerAnalyzer
-OutputType = Union[ConsoleOutput, JSONOutput, CSVOutput, SQLiteOutput]
+LOG_FILE_NAME = "dftracer.analyzer.log"
 
 
 @dataclass
 class DFAnalyzerInstance:
     analyzer: Analyzer
-    client: Client
+    client: ClientType
     cluster: ClusterType
-    hydra_config: DictConfig
-    output: OutputType
+    config: Config
+    output: Output
+
+    @property
+    def hydra_config(self) -> Config:
+        """The old name of `config`."""
+        warnings.warn("hydra_config is deprecated, use config", FutureWarning, stacklevel=2)
+        return self.config
 
     def analyze_trace(
         self,
@@ -46,80 +51,83 @@ class DFAnalyzerInstance:
         extra_columns_fn: Optional[Callable[[dict], dict]] = None,
     ):
         """Analyze the trace using the configured analyzer."""
+        if self.config.trace_path is None:
+            raise ConfigError("trace_path is not set")
         return self.analyzer.analyze_trace(
-            exclude_characteristics=self.hydra_config.exclude_characteristics,
+            exclude_characteristics=self.config.exclude_characteristics or [],
             extra_columns=extra_columns,
             extra_columns_fn=extra_columns_fn,
-            logical_view_types=self.hydra_config.logical_view_types,
-            metric_boundaries=OmegaConf.to_object(self.hydra_config.metric_boundaries),
-            trace_path=self.hydra_config.trace_path,
-            unoverlapped_posix_only=self.hydra_config.unoverlapped_posix_only,
-            view_types=self.hydra_config.view_types if not view_types else view_types,
+            logical_view_types=bool(self.config.logical_view_types),
+            metric_boundaries=copy.deepcopy(self.config.metric_boundaries or {}),
+            trace_path=self.config.trace_path,
+            unoverlapped_posix_only=self.config.unoverlapped_posix_only,
+            view_types=view_types or cast(List[ViewType], self.config.view_types or []),
         )
 
     def shutdown(self):
         """Shutdown the Dask client and cluster."""
         self.client.close()
-        if hasattr(self.cluster, 'close'):
+        if not isinstance(self.cluster, ExternalCluster):
             self.cluster.close()
 
 
-def init_with_hydra(hydra_overrides: List[str]):
-    # Init Hydra config
-    with initialize(version_base=None, config_path=None):
-        init_hydra_config_store()
-        hydra_config = compose(
-            config_name="config",
-            overrides=hydra_overrides,
-            return_hydra_config=True,
-        )
-    HydraConfig.instance().set_config(hydra_config)
+def build_analyzer(config: AnalyzerConfig, **kwargs) -> Analyzer:
+    """The analyzer `config` describes. `kwargs` are the arguments that are not part of it."""
+    if not isinstance(config, DFTracerAnalyzerConfig):
+        raise ConfigError(f"no analyzer for {type(config).__name__}")
+    fields = {f.name: copy.deepcopy(getattr(config, f.name)) for f in dc.fields(config)}
+    return DFTracerAnalyzer(**fields, **kwargs)
 
-    # Configure structlog + stdlib logging
-    log_file = f"{hydra_config.hydra.run.dir}/{hydra_config.hydra.job.name}.log"
-    log_level = "debug" if hydra_config.debug else "info"
+
+def init_analyzer(
+    config: Union[Config, Iterable[str]] = (),
+    block: Callable[[str], AbstractContextManager] = log_block,
+) -> DFAnalyzerInstance:
+    """Set up logging, the cluster, the analyzer and the output.
+
+    `config` is a `Config`, or the overrides the command line takes, such as
+    `["analyzer/preset=ai", "trace_path=/path/to/traces"]`. `block` reports the setup steps.
+    """
+    if isinstance(config, str):
+        raise TypeError("config must be a Config or a list of overrides, not one string")
+    config = resolve_config(config if isinstance(config, Config) else load_config(config))
+
+    log_file = f"{config.run_dir}/{LOG_FILE_NAME}"
+    log_level = "debug" if config.debug else "info"
     configure_logging(log_file=log_file, level=log_level)
-    library_log_level = "debug" if hydra_config.debug else hydra_config.log_level
+    library_log_level = "debug" if config.debug else config.log_level
     configure_library_logging(library_log_level)
-    log = structlog.get_logger()
-    log.info("Starting dfanalyzer")
+    structlog.get_logger().info("Starting dfanalyzer")
 
-    # Setup cluster
-    with log_block("Cluster setup"):
-        cluster = instantiate(hydra_config.cluster)
-        if isinstance(cluster, AutoCluster):
-            client = AutoClient(cluster)
-        elif isinstance(cluster, InProcessCluster):
-            client = NullClient()
-        elif isinstance(cluster, ExternalCluster):
-            client = connect_external(cluster)
-        else:
-            client = Client(cluster)
+    with block("Cluster setup"):
+        cluster = build_cluster(config.cluster)
+        client = connect_cluster(cluster)
 
-    # Setup cluster logging
     with log_block("Configuring logging on all Dask workers"):
         client.run(configure_logging, log_file=log_file, level=log_level)
         client.run(configure_library_logging, library_log_level)
 
-    # Setup analyzer
-    with log_block("Analyzer setup"):
+    with block("Analyzer setup"):
         with log_block("detect_preset"):
-            apply_detected_preset(hydra_config, hydra_config.hydra.overrides.task)
-        analyzer = instantiate(
-            hydra_config.analyzer,
-            debug=hydra_config.debug,
-            verbose=hydra_config.verbose,
-            facts_config=hydra_config.facts,
+            config.analyzer.preset = choose_preset(config)
+        analyzer = build_analyzer(
+            config.analyzer,
+            debug=config.debug,
+            verbose=config.verbose,
+            facts_config=config.facts,
         )
         analyzer.use_client(client)
-
-    # Setup output
-    output = instantiate(hydra_config.output)
 
     return DFAnalyzerInstance(
         analyzer=analyzer,
         client=client,
         cluster=cluster,
-        hydra_config=hydra_config,
-        output=output,
+        config=config,
+        output=build_output(config.output),
     )
+
+
+def init_with_hydra(hydra_overrides: List[str]) -> DFAnalyzerInstance:
+    """The old name of `init_analyzer`."""
+    warnings.warn("init_with_hydra is deprecated, use init_analyzer", FutureWarning, stacklevel=2)
+    return init_analyzer(hydra_overrides)

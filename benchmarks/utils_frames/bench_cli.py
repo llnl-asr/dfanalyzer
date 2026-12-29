@@ -29,7 +29,7 @@ def _run(checkout: str, trace_dir: str, preset: str, overrides: list[str]) -> tu
             f"analyzer/preset={preset}",
             "analyzer.checkpoint=False",
             f"trace_path={trace}",
-            f"hydra.run.dir={work}/out",
+            f"run_dir={work}/out",
             *overrides,
         ]
         env = {**os.environ, "PYTHONPATH": os.path.join(checkout, "python")}

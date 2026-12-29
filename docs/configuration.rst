@@ -10,9 +10,11 @@ cluster configurations.
 Using Configuration Parameters
 ------------------------------
 
-DFAnalyzer uses `Hydra <https://hydra.cc>`_ for configuration management, which
-provides a flexible way to organize and override parameters. You can specify
-parameters in several ways:
+Every parameter is a field of a `pydantic <https://docs.pydantic.dev>`_ dataclass in
+``dftracer.analyzer.config``.
+You set parameters with ``key=value`` arguments, and each value is checked against
+the type of its field. A wrong key, option or value stops the run before any work
+starts, with a message that names the argument.
 
 1. **Command line overrides**:
 
@@ -31,6 +33,51 @@ parameters in several ways:
    .. code-block:: bash
 
       dfanalyzer output.compact=true cluster.n_workers=4
+
+4. **New keys**, with a leading ``+``. This adds a key to a dictionary, or passes an
+   argument that DFAnalyzer does not declare to the Dask cluster class:
+
+   .. code-block:: bash
+
+      dfanalyzer cluster=local +cluster.protocol=tcp
+
+Write a list as ``[a,b]``, a dictionary as ``{key: value}`` and no value as ``null``.
+A leading ``~`` removes a key of a dictionary.
+To change a field of a preset, also select the preset, for example
+``analyzer/preset=dlio analyzer.preset.size_layers=[posix]``.
+
+``dfanalyzer --help`` lists the groups and the defaults.
+``dfanalyzer --print-config`` with your other arguments prints the resulting configuration and exits.
+Each run writes it to ``config.yaml`` in the run directory.
+
+In Python, pass the same overrides to ``init_analyzer``, or a ``Config`` object. Your editor and
+type checker can check a ``Config``, and it is also checked when you make it and when you set a field:
+
+.. code-block:: python
+
+   from dftracer.analyzer import init_analyzer
+   from dftracer.analyzer.config import AnalyzerPresetConfigAI, Config, DFTracerAnalyzerConfig
+
+   dfa = init_analyzer(
+       Config(
+           trace_path="path/to/traces",
+           analyzer=DFTracerAnalyzerConfig(preset=AnalyzerPresetConfigAI()),
+       )
+   )
+
+Changes from the Hydra-based versions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Earlier versions used `Hydra <https://hydra.cc>`_. The ``key=value`` arguments stay the same, except:
+
+- ``run_dir`` replaces ``hydra.run.dir`` and ``hydra.runtime.output_dir``.
+  The old names still work, with a warning.
+- ``init_analyzer`` replaces ``init_with_hydra``, and ``config`` replaces ``hydra_config``.
+  The old names still work, with a warning.
+  They give a ``Config`` and not an OmegaConf ``DictConfig``, so read it with attributes,
+  as in ``dfa.config.analyzer.preset``, and not with ``["analyzer"]``, ``.get()`` or ``OmegaConf``.
+- Other ``hydra.*`` keys, ``--multirun``, ``--config-dir`` and ``${...}`` interpolation are gone.
+- ``config.yaml`` in the run directory replaces the ``.hydra`` directory.
 
 Core Parameters
 ---------------
@@ -51,6 +98,10 @@ Core Parameters
      - list[str]
      - ``["time_range"]``
      - A list of perspectives to analyze the data from.
+   * - ``run_dir``
+     - string
+     - ``outputs/<date>/<time>``
+     - Directory for the log file, ``config.yaml``, and the checkpoints and output files that are given no path.
    * - ``debug``
      - bool
      - ``false``
@@ -91,7 +142,7 @@ Common Analyzer Parameters
      - Enable checkpointing of analysis state.
    * - ``analyzer.checkpoint_dir``
      - string
-     - ``${hydra:runtime.output_dir}/checkpoints``
+     - ``<run_dir>/checkpoints``
      - Directory for saving checkpoints. Use a dedicated directory for each trace,
        trace group selection and preset. A filename ends in a digest of the view
        types and analysis settings. The header of each table lists the settings,
@@ -102,7 +153,7 @@ Common Analyzer Parameters
      - Use approximate time for analysis.
    * - ``analyzer.preset``
      - group
-     - ``posix``
+     - From the trace
      - Select a preset configuration for the analyzer.
    * - ``analyzer.time_granularity``
      - float
@@ -234,7 +285,7 @@ summary metrics, per-layer metrics, and additional metrics statistics.
    * - ``output.file_path``
      - string
      - ""
-     - JSON output file path. If empty, writes to ``<hydra.runtime.output_dir>/dfanalyzer_output.json``.
+     - JSON output file path. If empty, writes to ``<run_dir>/dfanalyzer_output.json``.
 
 CSV Output (``output=csv``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

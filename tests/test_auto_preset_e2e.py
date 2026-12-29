@@ -6,7 +6,7 @@ import pathlib
 import pytest
 from dask.distributed import LocalCluster
 
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
@@ -75,7 +75,7 @@ def suffixed_posix_trace(tmp_path: pathlib.Path) -> str:
 
 
 def _analyze(trace_path, tmp_path, dask_cluster, extra_overrides=()):
-    dfa = init_with_hydra(hydra_overrides=[
+    dfa = init_analyzer([
         "analyzer=dftracer",
         "analyzer/preset=auto",
         "analyzer.checkpoint=False",
@@ -83,8 +83,7 @@ def _analyze(trace_path, tmp_path, dask_cluster, extra_overrides=()):
         "cluster=external",
         "cluster.restart_on_connect=True",
         f"cluster.scheduler_address={dask_cluster.scheduler_address}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         "view_types=[time_range]",
         *extra_overrides,
@@ -113,7 +112,7 @@ def test_auto_preset_discovers_nested_category_layers(
     assert set(result.layers) == {"app", "ai", "ai_compute", "ai_data", "ai_data_io", "compute"}
     assert result.layers[0] == "app", "boundary layer must come first"
 
-    # discovery mutates the analyzer's preset, not hydra's (instantiate deep-copies)
+    # discovery mutates the analyzer's preset, not the config's (build_analyzer deep-copies)
     layer_deps = dfa.analyzer.preset.layer_deps
     assert layer_deps["ai"] == "app"
     assert layer_deps["ai_data"] == "ai"

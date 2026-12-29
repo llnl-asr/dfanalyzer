@@ -3,7 +3,6 @@ from collections import Counter
 
 import pytest
 from dftracer.utils import DataFrame
-from omegaconf import OmegaConf
 
 from dftracer.analyzer.analyzer import Analyzer
 from dftracer.analyzer.config import AnalyzerPresetConfigAuto, AnalyzerPresetConfigPOSIX
@@ -168,7 +167,7 @@ def test_escaped_parent_condition_still_matches_descendants():
 
 def test_category_layers_are_built_from_the_read_frame(tmp_path):
     analyzer = DFTracerAnalyzer(
-        preset=OmegaConf.structured(AnalyzerPresetConfigAuto()),
+        preset=AnalyzerPresetConfigAuto(),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         time_granularity=1,

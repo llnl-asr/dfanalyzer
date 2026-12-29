@@ -15,7 +15,7 @@ def main():
     trace_dir = os.path.abspath(sys.argv[1])
     preset = sys.argv[2]
 
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
     from dftracer.analyzer.analyzer import Analyzer
     from dftracer.analyzer.dftracer import DFTracerAnalyzer
 
@@ -48,10 +48,10 @@ def main():
     Analyzer._compute_main_view = wrapped_main
 
     tmp = tempfile.mkdtemp(prefix="perfv-")
-    dfa = init_with_hydra(hydra_overrides=[
+    dfa = init_analyzer([
         "analyzer=dftracer", f"analyzer/preset={preset}", "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp}/ck", "cluster=local", "cluster.n_workers=1",
-        "cluster.processes=False", f"hydra.run.dir={tmp}", f"hydra.runtime.output_dir={tmp}",
+        "cluster.processes=False", f"run_dir={tmp}",
         f"trace_path={trace_dir}", "view_types=[time_range,proc_name]",
     ])
 

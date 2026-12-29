@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from dftracer.analyzer.utils.preset_utils import classify_categories, detect_preset, preset_is_explicit
+from dftracer.analyzer.utils.preset_utils import classify_categories, detect_preset
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
 
@@ -24,20 +24,6 @@ pytestmark = [pytest.mark.smoke, pytest.mark.full]
 )
 def test_classify_categories(categories, expected):
     assert classify_categories(categories) == expected
-
-
-@pytest.mark.parametrize(
-    "overrides, expected",
-    [
-        (["trace_path=/x"], False),
-        (["trace_path=/x", "analyzer/preset=dlio"], True),
-        (["+analyzer/preset=dlio"], True),
-        (["~analyzer/preset"], True),
-        (["analyzer.time_granularity=10"], False),
-    ],
-)
-def test_preset_is_explicit(overrides, expected):
-    assert preset_is_explicit(overrides) is expected
 
 
 @pytest.mark.parametrize(
@@ -191,7 +177,7 @@ def run_cli(trace_path, run_dir, *overrides):
             f"trace_path={trace_path}",
             "cluster=none",
             "analyzer.checkpoint=False",
-            f"hydra.run.dir={run_dir}",
+            f"run_dir={run_dir}",
             *overrides,
         ],
         cwd=run_dir,
@@ -244,17 +230,16 @@ def test_cli_library_logs_are_off_unless_asked(tmp_path):
 
 
 def init_notebook_style(trace, run_dir, *overrides):
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
 
     run_dir.mkdir(parents=True, exist_ok=True)
-    return init_with_hydra(
-        hydra_overrides=[
+    return init_analyzer(
+        [
             "analyzer=dftracer",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={run_dir}/checkpoints",
             "cluster=none",
-            f"hydra.run.dir={run_dir}",
-            f"hydra.runtime.output_dir={run_dir}",
+            f"run_dir={run_dir}",
             f"trace_path={trace}",
             *overrides,
         ]
@@ -262,21 +247,21 @@ def init_notebook_style(trace, run_dir, *overrides):
 
 
 @pytest.mark.parametrize("flavor", ["posix", "dlio", "ai", "auto"])
-def test_init_with_hydra_picks_preset_from_trace(tmp_path, flavor):
+def test_init_analyzer_picks_preset_from_trace(tmp_path, flavor):
     trace = write_flavor_trace(tmp_path / "trace", flavor)
     instance = init_notebook_style(trace, tmp_path / "run")
     assert instance.analyzer.preset.name == flavor
     instance.shutdown()
 
 
-def test_init_with_hydra_explicit_preset_wins(tmp_path):
+def test_init_analyzer_explicit_preset_wins(tmp_path):
     trace = write_flavor_trace(tmp_path / "trace", "dlio")
     instance = init_notebook_style(trace, tmp_path / "run", "analyzer/preset=posix")
     assert instance.analyzer.preset.name == "posix"
     instance.shutdown()
 
 
-def test_init_with_hydra_silences_library_logs(tmp_path):
+def test_init_analyzer_silences_library_logs(tmp_path):
     from dftracer.utils.runtime import get_log_level
 
     trace = write_flavor_trace(tmp_path / "trace", "posix")

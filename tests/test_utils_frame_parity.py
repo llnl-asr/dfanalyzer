@@ -1279,7 +1279,7 @@ def assert_flat_matches(got, expected: pd.DataFrame) -> None:
     "dataset, preset", [("dftracer-posix", "posix"), ("dftracer-dlio", "dlio"), ("dftracer-ai", "ai")]
 )
 def test_flat_views_match_baseline_through_the_analyzer(dask_client, trace_copy, tmp_path, dataset, preset):
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
 
     overrides = [
         "analyzer=dftracer",
@@ -1289,14 +1289,13 @@ def test_flat_views_match_baseline_through_the_analyzer(dask_client, trace_copy,
         "cluster=external",
         "cluster.restart_on_connect=False",
         f"cluster.scheduler_address={dask_client.scheduler.address}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_copy(dataset)}",
         "view_types=[proc_name,time_range]",
     ]
     if preset in ("dlio", "ai"):
         overrides.append("analyzer.assign_epochs=True")
-    dfa = init_with_hydra(hydra_overrides=overrides)
+    dfa = init_analyzer(overrides)
     try:
         result = dfa.analyze_trace()
     finally:

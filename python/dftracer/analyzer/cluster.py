@@ -1,28 +1,28 @@
+import argparse
 import asyncio
-import hydra
+import dataclasses as dc
 import signal
 import structlog
 from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
 from distributed import Client, LocalCluster
 from dftracer.utils.dask import register_auto_thread_plugin
-from hydra.core.config_store import ConfigStore
-from hydra.utils import instantiate
-from omegaconf import MISSING
-from typing import Any, List, Optional, Union
+from typing import Any, Callable, Dict, Optional, Type, Union
 
 from .config import (
+    CLUSTER_APP_GROUPS,
     CLUSTER_RESTART_TIMEOUT_SECONDS,
     AutoClusterConfig,
+    ClusterAppConfig,
     ClusterConfig,
-    CustomHelpConfig,
-    CustomJobConfig,
+    ExternalClusterConfig,
     InProcessClusterConfig,
     LocalClusterConfig,
     LSFClusterConfig,
     PBSClusterConfig,
     SLURMClusterConfig,
 )
+from .overrides import ConfigError, add_config_arguments, apply_overrides, format_config
 
 
 logger = structlog.get_logger()
@@ -318,45 +318,55 @@ def gather_within_budget(client, submit, on_disk_bytes, nbytes) -> list:
     return client.gather(submit())
 
 
-@dataclass
-class Config:
-    defaults: List[Any] = field(
-        default_factory=lambda: [
-            {"hydra/job": "custom"},
-            {"cluster": "local"},
-            "_self_",
-            {"override hydra/help": "custom"},
-        ]
-    )
-    cluster: ClusterConfig = MISSING
-    debug: Optional[bool] = False
-    verbose: Optional[bool] = False
-
-
-cs = ConfigStore.instance()
-cs.store(group="hydra/help", name="custom", node=asdict(CustomHelpConfig()))
-cs.store(group="hydra/job", name="custom", node=CustomJobConfig)
-cs.store(name="config", node=Config)
-cs.store(group="cluster", name="auto", node=AutoClusterConfig)
-cs.store(group="cluster", name="local", node=LocalClusterConfig)
-cs.store(group="cluster", name="none", node=InProcessClusterConfig)
-cs.store(group="cluster", name="lsf", node=LSFClusterConfig)
-cs.store(group="cluster", name="pbs", node=PBSClusterConfig)
-cs.store(group="cluster", name="slurm", node=SLURMClusterConfig)
-
-
 ClusterType = Union[AutoCluster, ExternalCluster, InProcessCluster, LocalCluster, LSFCluster, PBSCluster, SLURMCluster]
 
 
-@hydra.main(version_base=None, config_name="config")
-def main(cfg: Config) -> None:
-    cluster: ClusterType = instantiate(cfg.cluster)
-    if not hasattr(cluster, "scheduler"):
-        raise ValueError(
-            f"cluster={type(cluster).__name__} has no scheduler to serve. "
-            "dfanalyzer-cluster starts a cluster for other processes to connect to; "
-            "choose cluster=local, slurm, lsf or pbs."
-        )
+ClientType = Union[AutoClient, NullClient, Client]
+
+_CLUSTER_CLASSES: Dict[Type[ClusterConfig], Callable[..., ClusterType]] = {
+    AutoClusterConfig: AutoCluster,
+    ExternalClusterConfig: ExternalCluster,
+    InProcessClusterConfig: InProcessCluster,
+    LocalClusterConfig: LocalCluster,
+    LSFClusterConfig: LSFCluster,
+    PBSClusterConfig: PBSCluster,
+    SLURMClusterConfig: SLURMCluster,
+}
+
+
+def build_cluster(config: ClusterConfig) -> ClusterType:
+    """Start the cluster `config` describes, or make the marker for one that is not started here."""
+    kwargs = dc.asdict(config)
+    kwargs.update(kwargs.pop("extra", {}))
+    return _CLUSTER_CLASSES[type(config)](**kwargs)
+
+
+def connect_cluster(cluster: ClusterType) -> ClientType:
+    """The client that runs work on `cluster`."""
+    if isinstance(cluster, AutoCluster):
+        return AutoClient(cluster)
+    if isinstance(cluster, InProcessCluster):
+        return NullClient()
+    if isinstance(cluster, ExternalCluster):
+        return connect_external(cluster)
+    return Client(cluster)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="dfanalyzer-cluster", description="Start a Dask cluster that dfanalyzer cluster=external can use."
+    )
+    add_config_arguments(parser, ClusterAppConfig(), CLUSTER_APP_GROUPS)
+    args = parser.parse_intermixed_args()
+    try:
+        config = apply_overrides(ClusterAppConfig(), args.overrides, CLUSTER_APP_GROUPS)
+    except ConfigError as e:
+        parser.error(str(e))
+    if args.print_config:
+        print(format_config(config, CLUSTER_APP_GROUPS), end="")
+        return
+
+    cluster: Any = build_cluster(config.cluster)
     print(cluster.scheduler.address, flush=True)
     try:
         signal.pause()

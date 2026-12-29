@@ -19,7 +19,7 @@ Two divergences this pins down:
 import pathlib
 import pytest
 from dask.distributed import LocalCluster
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.utils import DType
 
 
@@ -52,12 +52,11 @@ def analyzer(tmp_path_factory, dask_cluster, trace_dir):
         "cluster=external",
         "cluster.restart_on_connect=False",
         f"cluster.scheduler_address={dask_cluster.scheduler_address}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_dir}",
         "view_types=[time_range]",
     ]
-    dfa = init_with_hydra(hydra_overrides=overrides)
+    dfa = init_analyzer(overrides)
     yield dfa.analyzer
     dfa.shutdown()
 

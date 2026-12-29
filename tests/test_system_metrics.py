@@ -5,7 +5,6 @@ import json
 import logging
 import pytest
 from dask.distributed import Client, LocalCluster
-from omegaconf import OmegaConf
 
 
 def _write_trace_lines(path, lines):
@@ -49,7 +48,7 @@ def dask_client():
 
 def _make_analyzer(tmp_path, time_granularity=5):
     return DFTracerAnalyzer(
-        preset=OmegaConf.structured(AnalyzerPresetConfigPOSIX()),
+        preset=AnalyzerPresetConfigPOSIX(),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,

@@ -22,9 +22,8 @@ PODMAN="podman --root $PODMAN_STORE --runroot $PODMAN_RUNROOT"
 # the bind-mounted checkout stays readable even for images with a non-root USER.
 
 # Install + test suite + external-cluster check, all in one container.
-# -e USER: the dask local_directory default interpolates ${oc.env:USER}
-# (python/dftracer/analyzer/config.py) and podman does not propagate USER, so
-# omegaconf fails with InterpolationResolutionError in every cluster test.
+# -e USER: the dask local_directory default has $USER in it
+# (python/dftracer/analyzer/config.py), and podman does not propagate USER.
 $PODMAN run --rm --user 0:0 -v "$PWD:/ws" -w /ws -e TEST_TYPE="$TEST_TYPE" \
   -e USER="${USER:-root}" \
   -v "$DIST_WHEELS:/wheels:ro" -e PIP_FIND_LINKS=/wheels -e PIP_PRE=1 \

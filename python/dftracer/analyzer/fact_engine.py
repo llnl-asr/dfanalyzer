@@ -5,13 +5,13 @@ from pathlib import Path
 import structlog
 from typing import Any, Dict, List, Mapping, Optional
 from dftracer.utils import DataFrame, Series
-from omegaconf import OmegaConf
 
 from .analysis_utils import is_missing, nan_as_null
 from .frames.expr import evaluate
 from .fact_rules import FactRule, FactRuleValidationError, build_fact_rule
 from .scoring import normalize_slope
 from .types import AnalysisFact, FactProvenance, FactScope, FactSeverity, FactWindow, ViewKey
+from .utils.yaml_utils import load_yaml
 
 
 logger = structlog.get_logger()
@@ -202,8 +202,7 @@ class FactEngine:
         if not os.path.exists(resolved_rule_file):
             raise FactRuleValidationError(f"Fact rule file does not exist: {resolved_rule_file}")
 
-        config = OmegaConf.load(resolved_rule_file)
-        config_obj = OmegaConf.to_object(config)
+        config_obj = load_yaml(resolved_rule_file)
         defaults = dict(config_obj.get("defaults", {}))
         raw_rules = list(config_obj.get("rules", []))
 

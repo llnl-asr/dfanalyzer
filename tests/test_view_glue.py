@@ -6,7 +6,7 @@ import re
 
 import pandas as pd
 import pytest
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 from dftracer.analyzer.analysis_utils import set_file_dir, set_file_pattern
 from dftracer.analyzer.analyzer import _outer_join_on_index, _rows_in
 from dftracer.analyzer.constants import FILE_PATTERN_PLACEHOLDER
@@ -38,15 +38,14 @@ def _main_view() -> DataFrame:
 
 @pytest.fixture
 def analyzer(tmp_path: pathlib.Path, trace_copy):
-    dfa = init_with_hydra(
-        hydra_overrides=[
+    dfa = init_analyzer(
+        [
             "analyzer=dftracer",
             "analyzer/preset=posix",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
             "cluster=none",
-            f"hydra.run.dir={tmp_path}",
-            f"hydra.runtime.output_dir={tmp_path}",
+            f"run_dir={tmp_path}",
             f"trace_path={trace_copy('dftracer-posix')}",
             "view_types=[proc_name,time_range]",
         ]

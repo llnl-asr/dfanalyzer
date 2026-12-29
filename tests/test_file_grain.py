@@ -12,7 +12,7 @@ import pathlib
 import pytest
 from dask.distributed import LocalCluster
 
-from dftracer.analyzer import init_with_hydra
+from dftracer.analyzer import init_analyzer
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
 
@@ -78,7 +78,7 @@ def mixed_file_trace(tmp_path: pathlib.Path) -> str:
 
 
 def _analyze(trace_path, tmp_path, dask_cluster, view_types="[time_range]"):
-    dfa = init_with_hydra(hydra_overrides=[
+    dfa = init_analyzer([
         "analyzer=dftracer",
         "analyzer/preset=auto",
         "analyzer.checkpoint=False",
@@ -86,8 +86,7 @@ def _analyze(trace_path, tmp_path, dask_cluster, view_types="[time_range]"):
         "cluster=external",
         "cluster.restart_on_connect=True",
         f"cluster.scheduler_address={dask_cluster.scheduler_address}",
-        f"hydra.run.dir={tmp_path}",
-        f"hydra.runtime.output_dir={tmp_path}",
+        f"run_dir={tmp_path}",
         f"trace_path={trace_path}",
         f"view_types={view_types}",
     ])

@@ -61,13 +61,13 @@ def test_detect_preset_ignores_plain_pfw_files(tmp_path):
 
 
 def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_path, dask_cluster):
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
 
     trace_path = _write_trace(tmp_path / "traces")
 
     def run():
-        dfa = init_with_hydra(
-            hydra_overrides=[
+        dfa = init_analyzer(
+            [
                 "analyzer=dftracer",
                 "analyzer/preset=auto",
                 "analyzer.checkpoint=True",
@@ -75,8 +75,7 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
                 "cluster=external",
                 "cluster.restart_on_connect=True",
                 f"cluster.scheduler_address={dask_cluster.scheduler_address}",
-                f"hydra.run.dir={tmp_path}",
-                f"hydra.runtime.output_dir={tmp_path}",
+                f"run_dir={tmp_path}",
                 f"trace_path={trace_path}",
                 "view_types=[time_range]",
             ]
@@ -94,17 +93,16 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
 
 def _analyze_in_process(trace_path, checkpoint_dir, run_dir, *overrides, preset="posix"):
     """The result of a run with checkpoints and no cluster."""
-    from dftracer.analyzer import init_with_hydra
+    from dftracer.analyzer import init_analyzer
 
-    dfa = init_with_hydra(
-        hydra_overrides=[
+    dfa = init_analyzer(
+        [
             "analyzer=dftracer",
             f"analyzer/preset={preset}",
             "analyzer.checkpoint=True",
             f"analyzer.checkpoint_dir={checkpoint_dir}",
             "cluster=none",
-            f"hydra.run.dir={run_dir}",
-            f"hydra.runtime.output_dir={run_dir}",
+            f"run_dir={run_dir}",
             f"trace_path={trace_path}",
             *overrides,
         ]

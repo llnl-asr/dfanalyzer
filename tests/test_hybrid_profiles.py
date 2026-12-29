@@ -2,7 +2,6 @@ import gzip
 import json
 import pytest
 from dask.distributed import Client, LocalCluster
-from omegaconf import OmegaConf
 
 from dftracer.analyzer.config import AnalyzerPresetConfigAI, AnalyzerPresetConfigPOSIX
 from dftracer.analyzer.dftracer import DFTracerAnalyzer
@@ -283,7 +282,7 @@ def no_host_metadata_trace_path(tmp_path):
 
 def make_analyzer(tmp_path, time_granularity, preset=None):
     return DFTracerAnalyzer(
-        preset=OmegaConf.structured(preset or AnalyzerPresetConfigPOSIX()),
+        preset=preset or AnalyzerPresetConfigPOSIX(),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,
@@ -495,7 +494,7 @@ def test_analyze_trace_expands_profiles_with_weighted_distribution(dask_client, 
     _write_trace_lines(trace_path, trace_content)
 
     analyzer = DFTracerAnalyzer(
-        preset=OmegaConf.structured(AnalyzerPresetConfigPOSIX()),
+        preset=AnalyzerPresetConfigPOSIX(),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,
@@ -923,7 +922,7 @@ def test_custom_profile_time_granularity_from_config(dask_client, tmp_path):
     path = tmp_path / "custom-ptg.pfw.gz"
     _write_trace(path, events)
     analyzer = DFTracerAnalyzer(
-        preset=OmegaConf.structured(AnalyzerPresetConfigPOSIX()),
+        preset=AnalyzerPresetConfigPOSIX(),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,

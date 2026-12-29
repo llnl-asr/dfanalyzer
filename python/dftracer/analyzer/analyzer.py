@@ -1,4 +1,5 @@
 import abc
+import copy
 import dataclasses as dc
 import hashlib
 import itertools as it
@@ -9,7 +10,6 @@ import re
 import structlog
 from dask.distributed import get_client
 from dftracer.utils import DataFrame, Series
-from omegaconf import OmegaConf, open_dict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from .analysis_utils import (
@@ -157,7 +157,7 @@ class Analyzer(abc.ABC):
         self.facts_config = self._build_facts_config(facts_config)
         self.fact_pipeline = None
         self._build_fact_pipeline()
-        self.logical_views = dict(OmegaConf.to_object(preset.logical_views))  # type: ignore
+        self.logical_views = copy.deepcopy(preset.logical_views or {})
         self.preset = preset
         self.time_approximate = time_approximate
         self.time_granularity = time_granularity
@@ -201,15 +201,6 @@ class Analyzer(abc.ABC):
             return facts_config
         if isinstance(facts_config, dict):
             return FactsConfig(**facts_config)
-        if OmegaConf.is_config(facts_config):
-            config_obj = OmegaConf.to_object(facts_config)
-            if isinstance(config_obj, FactsConfig):
-                return config_obj
-            if isinstance(config_obj, dict):
-                return FactsConfig(**config_obj)
-            if dc.is_dataclass(config_obj):
-                return FactsConfig(**dc.asdict(config_obj))
-            raise TypeError(f"Unsupported OmegaConf facts object type: {type(config_obj)}")
         raise TypeError(f"Unsupported facts_config type: {type(facts_config)}")
 
     def _evaluate_analysis_facts(
@@ -310,12 +301,15 @@ class Analyzer(abc.ABC):
 
         layer_defs, layer_deps, derived_metrics, size_layers = self._category_layers_from_cats(cats)
 
-        with open_dict(self.preset):
-            self.preset.layer_defs = layer_defs
-            self.preset.layer_deps = layer_deps
-            self.preset.derived_metrics = derived_metrics
-            self.preset.size_layers = size_layers
-            self.preset.size_derived_metrics = {}
+        # A new object, so the preset the caller passed in is left as it was.
+        self.preset = dc.replace(
+            self.preset,
+            layer_defs=layer_defs,
+            layer_deps=layer_deps,
+            derived_metrics=derived_metrics,
+            size_layers=size_layers,
+            size_derived_metrics={},
+        )
         self.layers = list(layer_defs.keys())
         self._build_fact_pipeline()  # was configured for the pre-discovery layer set
         logger.info("Built category layers", layers=self.layers)
