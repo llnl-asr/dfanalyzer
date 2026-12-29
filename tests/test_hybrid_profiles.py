@@ -3,7 +3,7 @@ import json
 import pytest
 from dask.distributed import Client, LocalCluster
 
-from dftracer.analyzer.config import AnalyzerPresetConfigAI, AnalyzerPresetConfigPOSIX
+from dftracer.analyzer.presets import Preset
 from dftracer.analyzer.dftracer import DFTracerAnalyzer
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
@@ -282,7 +282,7 @@ def no_host_metadata_trace_path(tmp_path):
 
 def make_analyzer(tmp_path, time_granularity, preset=None):
     return DFTracerAnalyzer(
-        preset=preset or AnalyzerPresetConfigPOSIX(),
+        preset=preset or Preset(extends="posix"),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,
@@ -359,7 +359,7 @@ def test_read_trace_coalesces_duplicate_full_profile_rows(dask_client, full_hybr
     analyzer = make_analyzer(
         tmp_path=tmp_path,
         time_granularity=5,
-        preset=AnalyzerPresetConfigAI(),
+        preset=Preset(extends="ai"),
     )
 
     read_result = analyzer.read_trace(
@@ -406,7 +406,7 @@ def test_analyze_trace_reconciles_profiles_per_layer_for_full_hybrid_case(
     analyzer = make_analyzer(
         tmp_path=tmp_path,
         time_granularity=5,
-        preset=AnalyzerPresetConfigAI(),
+        preset=Preset(extends="ai"),
     )
 
     result = analyzer.analyze_trace(
@@ -494,7 +494,7 @@ def test_analyze_trace_expands_profiles_with_weighted_distribution(dask_client, 
     _write_trace_lines(trace_path, trace_content)
 
     analyzer = DFTracerAnalyzer(
-        preset=AnalyzerPresetConfigPOSIX(),
+        preset=Preset(extends="posix"),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,
@@ -752,7 +752,7 @@ def test_coalesce_takes_min_of_mins_and_max_of_maxes(dask_client, tmp_path):
     _write_trace(path, events)
     analyzer = make_analyzer(
         tmp_path=tmp_path, time_granularity=5,
-        preset=AnalyzerPresetConfigAI(),
+        preset=Preset(extends="ai"),
     )
 
     profiles = analyzer.read_trace(
@@ -840,7 +840,7 @@ def test_analyze_trace_non_posix_profiles_map_to_correct_layers(dask_client, tmp
     _write_trace(path, events)
     analyzer = make_analyzer(
         tmp_path=tmp_path, time_granularity=5,
-        preset=AnalyzerPresetConfigAI(),
+        preset=Preset(extends="ai"),
     )
 
     result = analyzer.analyze_trace(
@@ -922,7 +922,7 @@ def test_custom_profile_time_granularity_from_config(dask_client, tmp_path):
     path = tmp_path / "custom-ptg.pfw.gz"
     _write_trace(path, events)
     analyzer = DFTracerAnalyzer(
-        preset=AnalyzerPresetConfigPOSIX(),
+        preset=Preset(extends="posix"),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,

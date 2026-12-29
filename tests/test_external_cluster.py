@@ -30,8 +30,7 @@ def test_external_cluster_without_workers_fails_at_connect(
     with pytest.raises(TimeoutError, match="no worker"):
         init_analyzer(
             [
-                "analyzer=dftracer",
-                "analyzer/preset=posix",
+                "preset=posix",
                 "analyzer.checkpoint=False",
                 "cluster=external",
                 f"cluster.restart_on_connect={restart}",

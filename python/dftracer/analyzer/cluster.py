@@ -1,28 +1,14 @@
-import argparse
 import asyncio
-import dataclasses as dc
-import signal
+import os
+import socket
 import structlog
 from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
 from dataclasses import dataclass
 from distributed import Client, LocalCluster
 from dftracer.utils.dask import register_auto_thread_plugin
-from typing import Any, Callable, Dict, Optional, Type, Union
+from typing import Callable, Dict, Optional, Union
 
-from .config import (
-    CLUSTER_APP_GROUPS,
-    CLUSTER_RESTART_TIMEOUT_SECONDS,
-    AutoClusterConfig,
-    ClusterAppConfig,
-    ClusterConfig,
-    ExternalClusterConfig,
-    InProcessClusterConfig,
-    LocalClusterConfig,
-    LSFClusterConfig,
-    PBSClusterConfig,
-    SLURMClusterConfig,
-)
-from .overrides import ConfigError, add_config_arguments, apply_overrides, format_config
+from .config import CLUSTER_RESTART_TIMEOUT_SECONDS, ClusterConfig
 
 
 logger = structlog.get_logger()
@@ -93,7 +79,7 @@ class InProcessCluster:
     """Marker for "no cluster at all" -- see `InProcessClusterConfig`.
 
     Carries no scheduler, so `dfanalyzer-cluster` cannot serve it; it exists
-    only so `cluster=none` composes like any other cluster choice.
+    only so `none` is a cluster choice like any other.
     """
 
     local_directory: Optional[str] = None
@@ -323,22 +309,33 @@ ClusterType = Union[AutoCluster, ExternalCluster, InProcessCluster, LocalCluster
 
 ClientType = Union[AutoClient, NullClient, Client]
 
-_CLUSTER_CLASSES: Dict[Type[ClusterConfig], Callable[..., ClusterType]] = {
-    AutoClusterConfig: AutoCluster,
-    ExternalClusterConfig: ExternalCluster,
-    InProcessClusterConfig: InProcessCluster,
-    LocalClusterConfig: LocalCluster,
-    LSFClusterConfig: LSFCluster,
-    PBSClusterConfig: PBSCluster,
-    SLURMClusterConfig: SLURMCluster,
+# `kind` of a cluster config -> what it starts, or the marker for one that is not started here.
+CLUSTER_CLASSES: Dict[str, Callable[..., ClusterType]] = {
+    "auto": AutoCluster,
+    "external": ExternalCluster,
+    "none": InProcessCluster,
+    "local": LocalCluster,
+    "lsf": LSFCluster,
+    "pbs": PBSCluster,
+    "slurm": SLURMCluster,
 }
+
+
+def default_local_directory() -> str:
+    """Dask worker scratch dir: DFTRACER_DASK_LOCAL_DIR, then TMPDIR, then /tmp, under a per-user subpath."""
+    root = os.environ.get("DFTRACER_DASK_LOCAL_DIR", os.environ.get("TMPDIR", "/tmp"))
+    return f"{root}/dftracer-{os.environ.get('USER', 'anon')}/0"
 
 
 def build_cluster(config: ClusterConfig) -> ClusterType:
     """Start the cluster `config` describes, or make the marker for one that is not started here."""
-    kwargs = dc.asdict(config)
-    kwargs.update(kwargs.pop("extra", {}))
-    return _CLUSTER_CLASSES[type(config)](**kwargs)
+    kwargs = config.model_dump(exclude={"kind", "extra"})
+    if config.kind not in ("external", "none") and config.local_directory is None:
+        kwargs["local_directory"] = default_local_directory()
+    if "scheduler_options" in kwargs and kwargs["scheduler_options"]["host"] is None:
+        kwargs["scheduler_options"]["host"] = socket.gethostname()
+    kwargs.update(getattr(config, "extra", {}))
+    return CLUSTER_CLASSES[config.kind](**kwargs)
 
 
 def connect_cluster(cluster: ClusterType) -> ClientType:
@@ -350,32 +347,3 @@ def connect_cluster(cluster: ClusterType) -> ClientType:
     if isinstance(cluster, ExternalCluster):
         return connect_external(cluster)
     return Client(cluster)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        prog="dfanalyzer-cluster", description="Start a Dask cluster that dfanalyzer cluster=external can use."
-    )
-    add_config_arguments(parser, ClusterAppConfig(), CLUSTER_APP_GROUPS)
-    args = parser.parse_intermixed_args()
-    try:
-        config = apply_overrides(ClusterAppConfig(), args.overrides, CLUSTER_APP_GROUPS)
-    except ConfigError as e:
-        parser.error(str(e))
-    if args.print_config:
-        print(format_config(config, CLUSTER_APP_GROUPS), end="")
-        return
-
-    cluster: Any = build_cluster(config.cluster)
-    print(cluster.scheduler.address, flush=True)
-    try:
-        signal.pause()
-    except KeyboardInterrupt:
-        print("Shutting down the Dask cluster...")
-    finally:
-        cluster.close()
-        print("Dask cluster is shut down.")
-
-
-if __name__ == "__main__":
-    main()

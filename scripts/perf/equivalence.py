@@ -22,7 +22,7 @@ def capture(trace_dir, preset, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="equiv-")
     dfa = init_analyzer([
-        "analyzer=dftracer", f"analyzer/preset={preset}", "analyzer.checkpoint=False",
+        f"preset={preset}", "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp}/ck", "cluster=local", "cluster.n_workers=1",
         "cluster.processes=False", f"run_dir={tmp}",
         f"trace_path={trace_dir}", "view_types=[time_range,proc_name]",

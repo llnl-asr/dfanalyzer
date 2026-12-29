@@ -15,8 +15,7 @@ def analyze(trace, run_dir):
     run_dir.mkdir(parents=True, exist_ok=True)
     analyzer = init_analyzer(
         [
-            "analyzer=dftracer",
-            "analyzer/preset=posix",
+            "preset=posix",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={run_dir}/checkpoints",
             "cluster=none",

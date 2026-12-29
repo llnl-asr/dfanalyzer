@@ -34,7 +34,7 @@ Here's an example of how to run DFAnalyzer using sample data included in the rep
    # For example, to extract the 'dftracer-ai' sample used below:
    # mkdir -p tests/data/extracted
    # tar -xzf tests/data/dftracer-ai.tar.gz -C tests/data/extracted
-   dfanalyzer trace_path=tests/data/extracted/dftracer-ai
+   dfanalyzer tests/data/extracted/dftracer-ai
 
 This command picks the ``ai`` preset from the trace, analyzes it and prints a high-level summary of the application's execution. Below is a sample of the "Time Period Summary" output:
 

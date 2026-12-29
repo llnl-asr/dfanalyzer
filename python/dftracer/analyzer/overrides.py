@@ -1,45 +1,63 @@
-"""Apply `key=value` overrides to a tree of config dataclasses.
+"""Build config models from YAML documents and `key=value` settings.
 
-The dataclass annotations are the schema: pydantic converts every value to the type of the field it
-is assigned to, and anything that does not fit raises `ConfigError` with the key that caused it.
+A config is first a plain nested dict, the document: a YAML file gives one, and each setting changes
+one key of it. pydantic then turns the document into a model, so files, settings and Python code are
+all checked by the same types. `ConfigError` has the message for the user when that fails.
 
-    group=option      replace a config group, e.g. ``cluster=slurm`` or ``analyzer/preset=ai``
-    a.b.c=value       set a field, or an existing key of a dict field
-    +a.b.c=value      also add a new key to a dict field, or to the `extra` of a config that has one
-    ~a.b.c            remove a key of a dict field
-
-Values are plain text, ``null``, ``[a, b]`` or ``{k: v}``; quote text that has one of ``,[]{}:``
-inside a list or dict. Groups are applied before fields, whatever the order given.
+The value of a setting is plain text, ``null``, ``[a, b]`` or ``{k: v}``. Quote text that has one of
+``,[]{}:`` inside a list or dict, or that starts with ``[``, ``{`` or a quote.
 """
 
-import argparse
-import copy
-import dataclasses as dc
 import difflib
 import re
 import typing
-import yaml
-from pydantic import TypeAdapter, ValidationError
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, TypeVar
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
+from typing import Annotated, Any, Callable, Dict, Iterable, List, Mapping, Tuple, Type, TypeVar
 
-T = TypeVar("T")
-# group path -> option name -> config dataclass
-Groups = Mapping[str, Mapping[str, type]]
+M = TypeVar("M", bound=BaseModel)
+Document = Dict[str, Any]
 
-_KEY = re.compile(r"(?P<op>\+\+|\+|~)?(?P<key>[A-Za-z_][\w./-]*)(?:=(?P<value>.*))?", re.DOTALL)
+_KEY = re.compile(r"[A-Za-z_][\w-]*(\.[\w-]+)*")
 _ESCAPED = re.compile(r"\\([\\()\[\]{}:=, \t])")
 
 
 class ConfigError(ValueError):
-    """An override or config value that cannot be used. The message is meant for the user."""
+    """A config that cannot be used. The message is meant for the user."""
+
+
+class ConfigModel(BaseModel):
+    """Checked when it is made and when a field is set; unknown fields are refused."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
 class _Bare(str):
-    """Text that was not quoted, so a field without a type may read it as a number or a bool."""
+    """Text that was not quoted, so an `Untyped` field may read it as a number or a bool."""
+
+
+def _infer(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_infer(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _infer(v) for k, v in value.items()}
+    if not isinstance(value, _Bare):
+        return value
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    for number in (int, float):
+        try:
+            return number(value)
+        except ValueError:
+            pass
+    return str(value)
+
+
+# A field that takes anything. Text of a setting that looks like a number or a bool becomes one.
+Untyped = Annotated[Any, AfterValidator(_infer)]
 
 
 class _ValueParser:
-    """Parses one override value into nested lists and dicts of text."""
+    """Parses the value of one setting into nested lists and dicts of text."""
 
     def __init__(self, text: str):
         self.text = text
@@ -70,7 +88,7 @@ class _ValueParser:
             return self._quoted(char)
         return self._bare(stop)
 
-    def _items(self, close: str, item: typing.Callable[[], Any]) -> List[Any]:
+    def _items(self, close: str, item: Callable[[], Any]) -> List[Any]:
         self.pos += 1
         items: List[Any] = []
         if self._peek() == close:
@@ -113,177 +131,97 @@ class _ValueParser:
         text = self.text[start : self.pos].strip()
         if stop and not text:
             raise ConfigError(f"empty item in {self.text!r}")
-        return _bare_text(text)
+        return None if text.lower() == "null" else _Bare(_ESCAPED.sub(r"\1", text))
 
 
-def _bare_text(text: str) -> Optional[_Bare]:
-    return None if text.lower() == "null" else _Bare(_ESCAPED.sub(r"\1", text))
-
-
-def _infer(value: Any) -> Any:
-    """`value` with the text that no field type has converted read as a number or a bool, if it is one."""
-    if isinstance(value, list):
-        return [_infer(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _infer(v) for k, v in value.items()}
-    if not isinstance(value, _Bare):
-        return value
-    if value.lower() in ("true", "false"):
-        return value.lower() == "true"
-    for number in (int, float):
-        try:
-            return number(value)
-        except ValueError:
-            pass
-    return str(value)
-
-
-def _parse_value(text: str, tp: Any) -> Any:
-    """Parse `text` and convert it to the type `tp`."""
-    if "${" in text:
-        raise ConfigError("${...} is not supported; let the shell expand variables")
-    if tp in (str, Optional[str]) and text.strip()[:1] not in ("'", '"'):
-        # A path may hold any character, so nothing but the escapes is special here.
-        value: Any = _bare_text(text.strip())
-    else:
-        value = _ValueParser(text).parse()
+def parse_setting(text: str) -> Tuple[str, Any]:
+    """The key and the parsed value of `key=value`."""
+    key, equals, value = text.partition("=")
+    if not equals or not _KEY.fullmatch(key):
+        raise ConfigError(f"{text!r}: expected key=value")
+    if "${" in value:
+        raise ConfigError(f"{text!r}: ${{...}} is not supported; let the shell expand variables")
     try:
-        return _infer(TypeAdapter(tp).validate_python(value))
-    except ValidationError as e:
-        # "Input should be a valid integer, unable to parse ..." -> "expected a valid integer"
-        expected = e.errors()[0]["msg"].replace("Input should be", "expected").split(", unable")[0]
-        raise ConfigError(f"{expected}, got {text!r}") from None
+        return key, _ValueParser(value).parse()
+    except ConfigError as e:
+        raise ConfigError(f"{text!r}: {e}") from None
 
 
-def _unknown(kind: str, name: str, known: Iterable[str]) -> ConfigError:
+def set_value(document: Document, key: str, value: Any) -> None:
+    """Set the dotted `key` of `document`, making the dicts on the way to it."""
+    *parents, name = key.split(".")
+    for depth, part in enumerate(parents):
+        document = document.setdefault(part, {})
+        if not isinstance(document, dict):
+            raise ConfigError(f"{key}: {'.'.join(parents[: depth + 1])} has no keys")
+    document[name] = value
+
+
+def unknown(kind: str, name: str, known: Iterable[str]) -> str:
+    """The message for a `name` that is not in `known`."""
     known = sorted(known)
     close = difflib.get_close_matches(name, known, n=1)
-    hint = f"did you mean {close[0]!r}?" if close else f"choose from: {', '.join(known) or 'none'}"
-    return ConfigError(f"unknown {kind} {name!r}; {hint}")
-
-
-def field_types(config: Any) -> Dict[str, Any]:
-    """The resolved annotation of each field of a config dataclass or instance."""
-    cls = config if isinstance(config, type) else type(config)
-    hints = typing.get_type_hints(cls, include_extras=True)
-    return {f.name: hints[f.name] for f in dc.fields(cls)}
-
-
-def _dict_value_type(tp: Any) -> Any:
-    """The value type of `Dict[str, V]` or `Optional[Dict[str, V]]`, Any for other types."""
-    for candidate in (tp, *typing.get_args(tp)):
-        if typing.get_origin(candidate) is dict:
-            return typing.get_args(candidate)[1]
-    return Any
-
-
-def _set_group(config: Any, group: str, option: str, groups: Groups) -> None:
-    options = groups[group]
-    if option not in options:
-        raise _unknown(f"{group} option", option, options)
-    *parents, name = group.split("/")
-    for parent in parents:
-        config = getattr(config, parent)
-    setattr(config, name, options[option]())
-
-
-def _set_field(config: Any, op: str, key: str, text: str, groups: Groups) -> None:
-    if key.replace(".", "/") in groups:
-        raise ConfigError(f"{key} is a config group; use {key.replace('.', '/')}=<option>")
-    *parents, name = key.split(".")
-    node, tp = config, None
-    for depth, part in enumerate(parents):
-        if dc.is_dataclass(node):
-            types = field_types(node)
-            if part not in types:
-                raise _unknown("key", part, types)
-            node, tp = getattr(node, part), types[part]
-        elif isinstance(node, dict):
-            if part not in node:
-                raise _unknown("key", part, node)
-            node, tp = node[part], _dict_value_type(tp)
-        if node is None:
-            path = ".".join(parents[: depth + 1])
-            group = path.replace(".", "/")
-            hint = f"choose one with {group}=<option> first" if group in groups else "set it as a whole"
-            raise ConfigError(f"{path} is not set; {hint}")
-
-    if dc.is_dataclass(node):
-        types = field_types(node)
-        if name in types and name != "extra":
-            if op == "~":
-                raise ConfigError("~ removes a key of a dict; a config field can only be set")
-            section = getattr(node, name)
-            if dc.is_dataclass(section):
-                raise ConfigError(f"{key} is a section; set one of its fields: {', '.join(field_types(section))}")
-            setattr(node, name, _parse_value(text, types[name]))
-            return
-        if "extra" not in types or not op:
-            hint = f"; use +{key}=... to pass it through" if "extra" in types else ""
-            raise ConfigError(f"{_unknown('key', name, set(types) - {'extra'})}{hint}")
-        node, tp = getattr(node, "extra"), types["extra"]
-    if not isinstance(node, dict):
-        raise ConfigError(f"{'.'.join(parents)} has no keys")
-    if op in ("", "~") and name not in node:
-        raise ConfigError(f"{_unknown('key', name, node)}" + ("" if op else f"; use +{key}=... to add it"))
-    if op == "~":
-        del node[name]
-    else:
-        node[name] = _parse_value(text, _dict_value_type(tp))
-
-
-def apply_overrides(config: T, overrides: Iterable[str], groups: Groups) -> T:
-    """A copy of `config` with `overrides` applied. Raises `ConfigError` naming the bad override."""
-    config = copy.deepcopy(config)
-    fields = []
-    chosen = []
-    for override in overrides:
-        match = _KEY.fullmatch(override)
-        if not match or (match["value"] is None) != (match["op"] == "~"):
-            raise ConfigError(f"{override!r}: expected key=value (or ~key to remove a dict key)")
-        op, key, value = match["op"] or "", match["key"], match["value"] or ""
-        if key in groups:
-            if op == "~":
-                raise ConfigError(f"{override!r}: a config group cannot be removed")
-            chosen.append((key, value.strip(), override))
-        elif "/" in key:
-            raise ConfigError(f"{override!r}: {_unknown('config group', key, groups)}")
-        else:
-            fields.append((op, key, value, override))
-    # Outer groups first, so that `analyzer/preset=ai analyzer=dftracer` keeps the preset.
-    for key, option, override in sorted(chosen, key=lambda c: c[0].count("/")):
-        try:
-            _set_group(config, key, option, groups)
-        except ConfigError as e:
-            raise ConfigError(f"{override!r}: {e}") from None
-    for op, key, value, override in fields:
-        try:
-            _set_field(config, op, key, value, groups)
-        except ConfigError as e:
-            raise ConfigError(f"{override!r}: {e}") from None
-    return config
-
-
-def format_config(config: Any, groups: Groups) -> str:
-    """`config` as YAML, with the option chosen for each group in a comment at the top."""
-    lines = []
-    for group, options in groups.items():
-        node = config
-        for part in group.split("/"):
-            node = getattr(node, part)
-        lines += [f"# {group}={name}\n" for name, option in options.items() if type(node) is option]
-    return "".join(lines) + yaml.safe_dump(dc.asdict(config), sort_keys=False, width=1000)
-
-
-def add_config_arguments(parser: argparse.ArgumentParser, defaults: Any, groups: Groups) -> None:
-    """Add the `key=value` arguments to `parser`, and list what they can set in its help."""
-    width = max(map(len, groups))
-    options = "\n".join(f"  {group:<{width}}  {', '.join(names)}" for group, names in groups.items())
-    config = "\n".join(f"  {line}" for line in format_config(defaults, groups).splitlines())
-    parser.formatter_class = argparse.RawDescriptionHelpFormatter
-    parser.epilog = (
-        f"config groups (group=option):\n{options}\n\n"
-        f"defaults (override any with key.subkey=value, add a dict key with +key.subkey=value):\n{config}"
+    return f"unknown {kind} {name!r}; " + (
+        f"did you mean {close[0]!r}?" if close else f"choose from: {', '.join(known)}"
     )
-    parser.add_argument("overrides", nargs="*", metavar="key=value", help="config overrides, see below")
-    parser.add_argument("--print-config", action="store_true", help="print the resulting config and exit")
+
+
+def _members(annotation: Any) -> List[Any]:
+    """The types in `annotation`, without the `Annotated`, `Optional` and `Union` around them."""
+    if typing.get_origin(annotation) is Annotated:
+        return _members(typing.get_args(annotation)[0])
+    if type(None) in typing.get_args(annotation) or typing.get_origin(annotation) is typing.Union:
+        return [m for arg in typing.get_args(annotation) for m in _members(arg)]
+    return [annotation]
+
+
+def _locate(model: Type[BaseModel], loc: Tuple[Any, ...]) -> Tuple[str, List[str]]:
+    """The dotted key of an error location of pydantic, and the fields next to that key."""
+    nodes: List[Any] = [model]
+    path: List[str] = []
+    siblings: List[str] = []
+    for part in loc:
+        models = [n for n in nodes if isinstance(n, type) and issubclass(n, BaseModel)]
+        tagged = [m for m in models if "kind" in m.model_fields and m.model_fields["kind"].default == part]
+        if len(models) > 1 and tagged:
+            nodes = tagged  # pydantic adds the `kind` it chose to the location
+            continue
+        path.append(str(part))
+        siblings = [name for m in models for name in m.model_fields]
+        nodes = [
+            member
+            for n in nodes
+            for annotation in (
+                [n.model_fields[part].annotation]
+                if n in models and part in n.model_fields
+                else typing.get_args(n)[-1:]
+            )
+            for member in _members(annotation)
+        ]
+    return ".".join(path), siblings
+
+
+def _message(model: Type[BaseModel], error: Mapping[str, Any]) -> str:
+    key, siblings = _locate(model, error["loc"])
+    where = f"{key}: " if key else ""
+    if error["type"] == "extra_forbidden":
+        return where + unknown("key", key.rpartition(".")[2], siblings)
+    if error["type"] == "missing":
+        return where + "is required"
+    if error["type"] == "union_tag_invalid":
+        return where + unknown(
+            "kind", str(error["ctx"]["tag"]), re.findall(r"'([^']*)'", error["ctx"]["expected_tags"])
+        )
+    if error["type"] == "value_error":
+        return where + str(error["ctx"]["error"])
+    # "Input should be a valid integer, unable to parse ..." -> "expected a valid integer"
+    expected = error["msg"].replace("Input should be", "expected").split(", unable")[0]
+    return f"{where}{expected}, got {error['input']!r}"
+
+
+def validate(model: Type[M], document: Mapping[str, Any]) -> M:
+    """The `model` that `document` describes. Raises `ConfigError` with each key that is wrong."""
+    try:
+        return model.model_validate(document)
+    except ValidationError as e:
+        raise ConfigError("; ".join(_message(model, error) for error in e.errors())) from None

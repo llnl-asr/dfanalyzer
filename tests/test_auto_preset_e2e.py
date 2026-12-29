@@ -76,8 +76,7 @@ def suffixed_posix_trace(tmp_path: pathlib.Path) -> str:
 
 def _analyze(trace_path, tmp_path, dask_cluster, extra_overrides=()):
     dfa = init_analyzer([
-        "analyzer=dftracer",
-        "analyzer/preset=auto",
+        "preset=auto",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         "cluster=external",
@@ -113,7 +112,7 @@ def test_auto_preset_discovers_nested_category_layers(
     assert result.layers[0] == "app", "boundary layer must come first"
 
     # discovery mutates the analyzer's preset, not the config's (build_analyzer deep-copies)
-    layer_deps = dfa.analyzer.preset.layer_deps
+    layer_deps = {name: layer.parent for name, layer in dfa.analyzer.preset.layers.items()}
     assert layer_deps["ai"] == "app"
     assert layer_deps["ai_data"] == "ai"
     assert layer_deps["ai_data_io"] == "ai_data"
@@ -173,7 +172,7 @@ def test_auto_preset_flat_categories_hang_off_the_boundary(
     dfa, result = _analyze(flat_cat_trace, tmp_path, dask_cluster)
 
     assert set(result.layers) == {"app", "posix", "mpi"}, "cats are lowercased"
-    layer_deps = dfa.analyzer.preset.layer_deps
+    layer_deps = {name: layer.parent for name, layer in dfa.analyzer.preset.layers.items()}
     assert layer_deps["posix"] == "app"
     assert layer_deps["mpi"] == "app"
 
@@ -189,7 +188,7 @@ def test_auto_preset_marks_only_io_categories_as_size_layers(
 ) -> None:
     dfa, _ = _analyze(flat_cat_trace, tmp_path, dask_cluster)
 
-    assert list(dfa.analyzer.preset.size_layers) == ["posix"], "mpi carries no transfer size"
+    assert [name for name, layer in dfa.analyzer.preset.layers.items() if layer.has_sizes] == ["posix"], "mpi carries no transfer size"
 
     dfa.shutdown()
 
@@ -217,6 +216,6 @@ def test_auto_preset_discovers_posix_cat_rule_suffixes(
     dfa, result = _analyze(suffixed_posix_trace, tmp_path, dask_cluster)
 
     assert set(result.layers) == {"app", "posix_reader"}
-    assert list(dfa.analyzer.preset.size_layers) == ["posix_reader"]
+    assert [name for name, layer in dfa.analyzer.preset.layers.items() if layer.has_sizes] == ["posix_reader"]
 
     dfa.shutdown()

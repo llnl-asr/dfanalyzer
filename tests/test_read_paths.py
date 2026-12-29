@@ -45,8 +45,7 @@ def trace_dir(module_trace_copy):
 def analyzer(tmp_path_factory, dask_cluster, trace_dir):
     tmp_path = tmp_path_factory.mktemp("read_paths")
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={PRESET}",
+        f"preset={PRESET}",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         "cluster=external",

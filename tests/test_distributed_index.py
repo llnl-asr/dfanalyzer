@@ -132,7 +132,7 @@ def test_distributed_index_then_analyze_trace(tmp_path):
     validate locally before submitting to Flux."""
     from dask.distributed import Client, LocalCluster
 
-    from dftracer.analyzer.config import AnalyzerPresetConfigPOSIX
+    from dftracer.analyzer.presets import Preset
 
     dist_dir = tmp_path / "dist"
     dist_dir.mkdir()
@@ -154,7 +154,7 @@ def test_distributed_index_then_analyze_trace(tmp_path):
         # make that a no-op, otherwise Dask's teardown+re-setup broadcast
         # hangs on moodycamel ~ImplicitProducer of the previous Runtime.
         analyzer = DFTracerAnalyzer(
-            preset=AnalyzerPresetConfigPOSIX(),
+            preset=Preset(extends="posix"),
             checkpoint=False,
             time_granularity=1.0,
         )

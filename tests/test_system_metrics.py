@@ -15,7 +15,7 @@ def _write_trace_lines(path, lines):
                 continue
             f.write(line + "\n")
 
-from dftracer.analyzer.config import AnalyzerPresetConfigPOSIX
+from dftracer.analyzer.presets import Preset
 from dftracer.analyzer.constants import COL_TIME_RANGE
 from dftracer.analyzer.dftracer import (
     DFTracerAnalyzer,
@@ -48,7 +48,7 @@ def dask_client():
 
 def _make_analyzer(tmp_path, time_granularity=5):
     return DFTracerAnalyzer(
-        preset=AnalyzerPresetConfigPOSIX(),
+        preset=Preset(extends="posix"),
         checkpoint=False,
         checkpoint_dir=str(tmp_path / "checkpoints"),
         debug=False,

@@ -34,8 +34,7 @@ PRESET = "ai"
 
 def _overrides(tmp_path: pathlib.Path, trace_path: str, extra):
     return [
-        "analyzer=dftracer",
-        f"analyzer/preset={PRESET}",
+        f"preset={PRESET}",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         *extra,
@@ -95,7 +94,7 @@ def runs(tmp_path_factory, module_trace_copy):
 
 @pytest.mark.smoke
 def test_auto_is_the_default(trace_copy) -> None:
-    dfa = init_analyzer(["analyzer=dftracer", f"trace_path={trace_copy(TRACE_NAME)}"])
+    dfa = init_analyzer([f"trace_path={trace_copy(TRACE_NAME)}"])
     try:
         assert isinstance(dfa.cluster, AutoCluster), f"default cluster is {type(dfa.cluster).__name__}"
     finally:

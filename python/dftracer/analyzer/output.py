@@ -8,20 +8,13 @@ from dftracer.utils import DataFrame, Series
 from pathlib import Path
 from rich.console import Console
 from rich.table import Table
-from typing import Dict, List, Optional, Type
+from typing import Dict, List, Optional
 
 logger = structlog.get_logger()
 
 from .analysis_utils import is_missing, nan_as_null
 from .checkpoint_table import write_table
-from .config import (
-    ConsoleOutputConfig,
-    CSVOutputConfig,
-    FileOutputConfig,
-    JSONOutputConfig,
-    OutputConfig,
-    SQLiteOutputConfig,
-)
+from .config import OutputConfig
 from .constants import COL_PROC_NAME, HUMANIZED_LAYERS, GiB, Layer, MiB
 from .types import (
     AnalysisResult,
@@ -585,15 +578,15 @@ class FileOutput(Output):
             logger.warning("file_output.raw_stats_failed", exc_info=True)
 
 
-_OUTPUT_CLASSES: Dict[Type[OutputConfig], Type[Output]] = {
-    ConsoleOutputConfig: ConsoleOutput,
-    JSONOutputConfig: JSONOutput,
-    CSVOutputConfig: CSVOutput,
-    SQLiteOutputConfig: SQLiteOutput,
-    FileOutputConfig: FileOutput,
-}
-
-
-def build_output(config: OutputConfig) -> Output:
-    """The output `config` describes."""
-    return _OUTPUT_CLASSES[type(config)](**dc.asdict(config))
+def build_output(config: OutputConfig, run_dir: str) -> Output:
+    """The output `config` describes. Files that are given no path go to `run_dir`."""
+    kwargs = config.model_dump(exclude={"kind", "path"})
+    if config.kind == "json":
+        return JSONOutput(file_path=config.path or f"{run_dir}/dfanalyzer_output.json", **kwargs)
+    if config.kind == "file":
+        return FileOutput(path=config.path or run_dir, **kwargs)
+    if config.kind == "sqlite":
+        return SQLiteOutput(run_db_path=config.path or "", **kwargs)
+    if config.kind == "csv":
+        return CSVOutput(**kwargs)
+    return ConsoleOutput(**kwargs)

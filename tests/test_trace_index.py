@@ -53,7 +53,7 @@ def test_trace_files_lists_only_what_the_indexer_reads(tmp_path):
 
 
 def test_detect_preset_ignores_plain_pfw_files(tmp_path):
-    from dftracer.analyzer.utils.preset_utils import detect_preset
+    from dftracer.analyzer.presets import detect_preset
 
     (tmp_path / "b.pfw").write_text('{"ph":"X","name":"read","cat":"POSIX","pid":1,"tid":1,"ts":1,"dur":1}\n')
     with pytest.raises(FileNotFoundError, match="No matching"):
@@ -68,8 +68,7 @@ def test_a_second_run_with_checkpoints_in_the_trace_dir_reads_only_traces(tmp_pa
     def run():
         dfa = init_analyzer(
             [
-                "analyzer=dftracer",
-                "analyzer/preset=auto",
+                "preset=auto",
                 "analyzer.checkpoint=True",
                 f"analyzer.checkpoint_dir={trace_path}",
                 "cluster=external",
@@ -97,8 +96,7 @@ def _analyze_in_process(trace_path, checkpoint_dir, run_dir, *overrides, preset=
 
     dfa = init_analyzer(
         [
-            "analyzer=dftracer",
-            f"analyzer/preset={preset}",
+            f"preset={preset}",
             "analyzer.checkpoint=True",
             f"analyzer.checkpoint_dir={checkpoint_dir}",
             "cluster=none",

@@ -98,15 +98,14 @@ def test_json_output_file(tmp_path: pathlib.Path, dask_cluster: LocalCluster, tr
     scheduler_address = dask_cluster.scheduler_address
     output_path = tmp_path / "analysis.json"
     overrides = [
-        "analyzer=dftracer",
-        "analyzer/preset=posix",
+        "preset=posix",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={checkpoint_dir}",
         "cluster=external",
         "cluster.restart_on_connect=True",
         f"cluster.scheduler_address={scheduler_address}",
         "output=json",
-        f"output.file_path={output_path}",
+        f"output.path={output_path}",
         f"run_dir={tmp_path}",
         f"trace_path={trace_copy('dftracer-posix')}",
         "view_types=[time_range,proc_name]",
@@ -150,7 +149,7 @@ def _test_e2e(
 
     overrides = [
         f"analyzer={analyzer}",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         f"analyzer.checkpoint={checkpoint}",
         f"analyzer.checkpoint_dir={checkpoint_dir}",
         "cluster=external",
@@ -176,7 +175,7 @@ def _test_e2e(
 
     assert dfa.config.analyzer.checkpoint == checkpoint
     assert dfa.config.analyzer.checkpoint_dir == checkpoint_dir
-    assert dfa.config.analyzer.preset.name == preset
+    assert dfa.config.preset.name == preset
     assert dfa.config.trace_path == trace_path
     if assign_epochs:
         assert dfa.config.analyzer.assign_epochs
@@ -187,8 +186,8 @@ def _test_e2e(
     assert len(result.flat_views) == len(dfa.config.view_types), (
         f"Expected {len(dfa.config.view_types)} views, got {len(result.flat_views)}"
     )
-    assert len(result.layers) == len(dfa.config.analyzer.preset.layer_defs), (
-        f"Expected {len(dfa.config.analyzer.preset.layer_defs)} layers, got {len(result.layers)}"
+    assert len(result.layers) == len(dfa.config.preset.layers), (
+        f"Expected {len(dfa.config.preset.layers)} layers, got {len(result.layers)}"
     )
     if checkpoint:
         assert any(glob(f"{result.checkpoint_dir}/*.pfw.gz")), "No checkpoint found"

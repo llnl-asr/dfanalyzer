@@ -1,0 +1,23 @@
+# AI training instrumented with DFTracer's AI logging helpers.
+extends: dlio
+layers:
+  app:
+    where: 'func_name == "ai_root"'
+  training:
+    where: 'cat == "pipeline" & func_name == "train"'
+  epoch:
+    where: 'cat == "pipeline" & func_name.str.startswith("epoch")'
+  compute:
+    where: 'cat == "compute"'
+  fetch_data:
+    where: 'func_name == "fetch.iter"'
+  comm:
+    parent: epoch
+    where: 'cat == "comm"'
+  device:
+    parent: epoch
+    where: 'cat == "device"'
+  data_loader:
+    where: 'cat.isin(["data", "data_loader", "dataloader"])'
+  reader:
+    where: 'cat == "reader" or func_name == "preprocess"'

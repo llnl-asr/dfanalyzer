@@ -1,329 +1,38 @@
+"""The config of dfanalyzer, as pydantic models. See `overrides.py` for how one is built."""
+
 import copy
-import dataclasses as dc
 import logging
-import os
-import socket
+import re
 import time
 import warnings
-from pydantic import ConfigDict, NonNegativeInt, PositiveFloat, PositiveInt
-from pydantic.dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Literal, Optional
+from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt
+from typing import Annotated, Any, Dict, Iterable, List, Literal, Mapping, Optional, Tuple, Union
 
 from .constants import COL_TIME_RANGE
-from .overrides import ConfigError, apply_overrides
-from .types import ViewMetricBoundaries
+from .overrides import ConfigError, ConfigModel, Document, Untyped, parse_setting, set_value, validate
+from .presets import DETECT, Preset
 from .utils.env_utils import get_bool_env_var, get_int_env_var
 
 
 CHECKPOINT_VIEWS = get_bool_env_var("DFANALYZER_CHECKPOINT_VIEWS", False)
 CLUSTER_RESTART_TIMEOUT_SECONDS = get_int_env_var("DFANALYZER_CLUSTER_RESTART_TIMEOUT_SECONDS", 120)
-DERIVED_POSIX_METRICS = {
-    'data': 'io_cat == 1 or io_cat == 2',
-    'read': 'io_cat == 1',
-    'write': 'io_cat == 2',
-    'metadata': 'io_cat == 3',
-    'close': 'io_cat == 3 and func_name.str.contains("close") and ~func_name.str.contains("dir")',
-    'open': 'io_cat == 3 and func_name.str.contains("open") and ~func_name.str.contains("dir")',
-    'seek': 'io_cat == 3 and func_name.str.contains("seek")',
-    'stat': 'io_cat == 3 and func_name.str.contains("stat")',
-    'other': 'io_cat == 6',
-    'sync': 'io_cat == 7',
-}
-DERIVED_POSIX_SIZE_METRICS = ('data', 'read', 'write')
 
 
-# Values are checked when a config is made and when a field is set, and unknown fields are refused.
-_CHECKED = ConfigDict(extra="forbid", validate_assignment=True, defer_build=True)
-
-
-@dataclass(config=_CHECKED)
-class AnalyzerPresetConfig:
-    additional_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(default_factory=dict)
-    async_layers: Optional[List[str]] = dc.field(default_factory=list)
-    # Discover distinct `cat` values at runtime and build one layer per category.
-    auto_layers_by_category: Optional[bool] = False
-    derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(default_factory=dict)
-    layer_defs: Dict[str, Optional[str]] = dc.field(default_factory=dict)
-    layer_deps: Optional[Dict[str, Optional[str]]] = dc.field(default_factory=dict)
-    logical_views: Optional[Dict[str, Dict[str, Optional[str]]]] = dc.field(default_factory=dict)
-    name: str = ""
-    size_derived_metrics: Optional[Dict[str, List[str]]] = dc.field(default_factory=dict)
-    size_layers: Optional[List[str]] = dc.field(default_factory=list)
-    unscored_metrics: Optional[List[str]] = dc.field(default_factory=list)
-
-
-@dataclass(config=_CHECKED)
-class AnalyzerPresetConfigPOSIX(AnalyzerPresetConfig):
-    derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(
-        default_factory=lambda: {
-            'posix': dict(DERIVED_POSIX_METRICS),
-        }
-    )
-    layer_defs: Dict[str, Optional[str]] = dc.field(
-        default_factory=lambda: {
-            'posix': 'cat.str.contains("posix|stdio")',
-        }
-    )
-    logical_views: Optional[Dict[str, Dict[str, Optional[str]]]] = dc.field(
-        default_factory=lambda: {
-            'file_name': {
-                'file_dir': None,
-                'file_pattern': None,
-            },
-            'proc_name': {
-                'host_name': 'proc_name.str.split("#").str[1]',
-                'proc_id': 'proc_name.str.split("#").str[2]',
-                'thread_id': 'proc_name.str.split("#").str[3]',
-            },
-        }
-    )
-    name: str = "posix"
-    size_derived_metrics: Optional[Dict[str, List[str]]] = dc.field(
-        default_factory=lambda: {
-            'posix': list(DERIVED_POSIX_SIZE_METRICS),
-        }
-    )
-    size_layers: Optional[List[str]] = dc.field(default_factory=lambda: ['posix'])
-
-
-@dataclass(config=_CHECKED)
-class AnalyzerPresetConfigAuto(AnalyzerPresetConfig):
-    """Catch-all preset: an ``app`` boundary layer plus one auto-discovered
-    layer per distinct ``cat`` in the trace. Scored on operations/second."""
-
-    auto_layers_by_category: Optional[bool] = True
-    derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(
-        default_factory=lambda: {'app': {}}
-    )
-    # None => match every event (fallback when no categories are found).
-    layer_defs: Dict[str, Optional[str]] = dc.field(
-        default_factory=lambda: {'app': None}
-    )
-    layer_deps: Optional[Dict[str, Optional[str]]] = dc.field(
-        default_factory=lambda: {'app': None}
-    )
-    logical_views: Optional[Dict[str, Dict[str, Optional[str]]]] = dc.field(
-        default_factory=lambda: {
-            'proc_name': {
-                'host_name': 'proc_name.str.split("#").str[1]',
-                'proc_id': 'proc_name.str.split("#").str[2]',
-                'thread_id': 'proc_name.str.split("#").str[3]',
-            },
-        }
-    )
-    name: str = "auto"
-
-
-@dataclass(config=_CHECKED)
-class AnalyzerPresetConfigDLIO(AnalyzerPresetConfig):
-    async_layers: Optional[List[str]] = dc.field(
-        default_factory=lambda: [
-            'data_loader',
-            'data_loader_fork',
-            'reader',
-            'reader_posix',
-            'posix',
-            # 'reader_posix_lustre',
-            # 'reader_posix_ssd',
-            # 'checkpoint_posix_lustre',
-            # 'checkpoint_posix_ssd',
-        ]
-    )
-    derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(
-        default_factory=lambda: {
-            'app': {},
-            'training': {},
-            'epoch': {},
-            'compute': {},
-            'fetch_data': {},
-            'checkpoint': {},
-            'data_loader': {
-                'init': 'func_name.str.contains("init")',
-                'item': 'func_name.str.contains("item")',
-            },
-            'data_loader_fork': {},
-            'reader': {
-                'close': 'func_name.str.contains(".close")',
-                'open': 'func_name.str.contains(".open")',  # e.g. NPZReader.open
-                'preprocess': 'func_name.str.contains(".preprocess")',
-                'sample': 'func_name.str.contains(".get_sample")',
-            },
-            'posix': dict(DERIVED_POSIX_METRICS),
-            'reader_posix': dict(DERIVED_POSIX_METRICS),
-            # 'reader_posix_lustre': DERIVED_POSIX_METRICS,
-            # 'reader_posix_ssd': DERIVED_POSIX_METRICS,
-            'checkpoint_posix': dict(DERIVED_POSIX_METRICS),
-            # 'checkpoint_posix_lustre': DERIVED_POSIX_METRICS,
-            # 'checkpoint_posix_ssd': DERIVED_POSIX_METRICS,
-            'other_posix': dict(DERIVED_POSIX_METRICS),
-            # 'other_posix_lustre': DERIVED_POSIX_METRICS,
-            # 'other_posix_ssd': DERIVED_POSIX_METRICS,
-        }
-    )
-    layer_defs: Dict[str, Optional[str]] = dc.field(
-        default_factory=lambda: {
-            'app': 'func_name.isin(["DLIOBenchmark.initialize", "DLIOBenchmark.run"])',
-            'training': 'func_name == "DLIOBenchmark.run"',
-            'epoch': 'func_name == "DLIOBenchmark._train"',
-            'compute': 'cat == "ai_framework"',
-            'fetch_data': 'func_name.isin(["<module>.iter", "fetch-data.iter", "loop.iter"])',
-            'checkpoint': 'cat == "checkpoint"',
-            'data_loader': 'cat == "data_loader" & ~func_name.isin(["loop.iter", "loop.yield"])',
-            'data_loader_fork': 'cat == "posix" & func_name == "fork"',
-            'reader': 'cat == "reader"',
-            'posix': 'cat.str.contains("posix|stdio")',
-            'reader_posix': 'cat.str.contains("posix|stdio") & cat.str.contains("_reader")',
-            # 'reader_posix_lustre': 'cat.str.contains("posix|stdio") & cat.str.contains("_reader_lustre")',
-            # 'reader_posix_ssd': 'cat.str.contains("posix|stdio") & cat.str.contains("_reader_ssd")',
-            'checkpoint_posix': 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint")',
-            # 'checkpoint_posix_lustre': 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint_lustre")',
-            # 'checkpoint_posix_ssd': 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint_ssd")',
-            # 'other_posix': 'cat.isin(["posix", "stdio"]) & func_name != "fork"',
-            # 'other_posix_lustre': 'cat.isin(["posix_lustre", "stdio_lustre"])',
-            # 'other_posix_ssd': 'cat.isin(["posix_ssd", "stdio_ssd"])',
-        }
-    )
-    layer_deps: Optional[Dict[str, Optional[str]]] = dc.field(
-        default_factory=lambda: {
-            'app': None,
-            'training': 'app',
-            'epoch': 'training',
-            'compute': 'epoch',
-            'fetch_data': 'epoch',
-            'checkpoint': 'epoch',
-            'data_loader': 'fetch_data',
-            'data_loader_fork': 'fetch_data',
-            'reader': 'data_loader',
-            'posix': None,
-            'reader_posix': 'reader',
-            # 'reader_posix_lustre': 'reader',
-            # 'reader_posix_ssd': 'reader',
-            'checkpoint_posix': 'checkpoint',
-            # 'checkpoint_posix_lustre': 'checkpoint',
-            # 'checkpoint_posix_ssd': 'checkpoint',
-            # 'other_posix': None,
-            # 'other_posix_lustre': 'other_posix',
-            # 'other_posix_ssd': 'other_posix',
-        }
-    )
-    logical_views: Optional[Dict[str, Dict[str, Optional[str]]]] = dc.field(
-        default_factory=lambda: {
-            'file_name': {
-                'file_dir': None,
-                'file_pattern': None,
-            },
-            'proc_name': {
-                'host_name': 'proc_name.str.split("#").str[1]',
-                'proc_id': 'proc_name.str.split("#").str[2]',
-                'thread_id': 'proc_name.str.split("#").str[3]',
-            },
-        }
-    )
-    name: str = "dlio"
-    size_derived_metrics: Optional[Dict[str, List[str]]] = dc.field(
-        default_factory=lambda: {
-            'posix': list(DERIVED_POSIX_SIZE_METRICS),
-            'reader_posix': list(DERIVED_POSIX_SIZE_METRICS),
-            'checkpoint_posix': list(DERIVED_POSIX_SIZE_METRICS),
-        }
-    )
-    size_layers: Optional[List[str]] = dc.field(
-        default_factory=lambda: [
-            'posix',
-            'reader_posix',
-            'checkpoint_posix',
-        ]
-    )
-    unscored_metrics: Optional[List[str]] = dc.field(default_factory=list)
-
-
-@dataclass(config=_CHECKED)
-class AnalyzerPresetConfigAI(AnalyzerPresetConfigDLIO):
-    derived_metrics: Optional[Dict[str, Dict[str, str]]] = dc.field(
-        default_factory=lambda: {
-            'app': {},
-            'training': {},
-            'epoch': {},
-            'compute': {},
-            'fetch_data': {},
-            'checkpoint': {},
-            'comm': {},
-            'device': {},
-            'data_loader': {
-                'init': 'func_name.str.contains("init")',
-                'item': 'func_name.str.contains("item")',
-            },
-            'data_loader_fork': {},
-            'reader': {
-                'close': 'func_name.str.contains(".close")',
-                'open': 'func_name.str.contains(".open")',
-                'preprocess': 'func_name.str.contains(".preprocess")',
-                'sample': 'func_name.str.contains(".get_sample")',
-            },
-            'posix': dict(DERIVED_POSIX_METRICS),
-            'reader_posix': dict(DERIVED_POSIX_METRICS),
-            'checkpoint_posix': dict(DERIVED_POSIX_METRICS),
-            'other_posix': dict(DERIVED_POSIX_METRICS),
-        }
-    )
-    layer_defs: Dict[str, Optional[str]] = dc.field(
-        default_factory=lambda: {
-            'app': 'func_name == "ai_root"',
-            'training': 'cat == "pipeline" & func_name == "train"',
-            'epoch': 'cat == "pipeline" & func_name.str.startswith("epoch")',
-            'compute': 'cat == "compute"',
-            'fetch_data': 'func_name == "fetch.iter"',
-            'checkpoint': 'cat == "checkpoint"',
-            'comm': 'cat == "comm"',
-            'device': 'cat == "device"',
-            'data_loader': 'cat.isin(["data", "data_loader", "dataloader"])',
-            'data_loader_fork': 'cat == "posix" & func_name == "fork"',
-            'reader': 'cat == "reader" or func_name == "preprocess"',
-            'posix': 'cat.str.contains("posix|stdio")',
-            'reader_posix': 'cat.str.contains("posix|stdio") & cat.str.contains("_reader")',
-            # 'reader_posix_lustre': 'cat.str.contains("posix|stdio") & cat.str.contains("_reader_lustre")',
-            # 'reader_posix_ssd': 'cat.str.contains("posix|stdio") & cat.str.contains("_reader_ssd")',
-            'checkpoint_posix': 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint")',
-            # 'checkpoint_posix_lustre': 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint_lustre")',
-            # 'checkpoint_posix_ssd': 'cat.str.contains("posix|stdio") & cat.str.contains("_checkpoint_ssd")',
-            # 'other_posix': 'cat.isin(["posix", "stdio"]) & func_name != "fork"',
-            # 'other_posix_lustre': 'cat.isin(["posix_lustre", "stdio_lustre"])',
-            # 'other_posix_ssd': 'cat.isin(["posix_ssd", "stdio_ssd"])',
-        }
-    )
-    layer_deps: Optional[Dict[str, Optional[str]]] = dc.field(
-        default_factory=lambda: {
-            'app': None,
-            'training': 'app',
-            'epoch': 'training',
-            'compute': 'epoch',
-            'fetch_data': 'epoch',
-            'checkpoint': 'epoch',
-            'comm': 'epoch',
-            'device': 'epoch',
-            'data_loader': 'fetch_data',
-            'data_loader_fork': 'fetch_data',
-            'reader': 'data_loader',
-            'posix': None,
-            'reader_posix': 'reader',
-            'checkpoint_posix': 'checkpoint',
-        }
-    )
-    name: str = "ai"
-
-
-@dataclass(config=_CHECKED)
-class AnalyzerConfig:
-    checkpoint: Optional[bool] = True
+class AnalyzerConfig(ConfigModel):
+    kind: Literal["dftracer"] = "dftracer"
+    assign_epochs: bool = False
+    checkpoint: bool = True
     checkpoint_dir: Optional[str] = None  # None => "<run_dir>/checkpoints"
     profile_distribution: Literal["uniform", "weighted"] = "uniform"
     profile_time_granularity: Optional[PositiveFloat] = 5.0
-    preset: Optional[AnalyzerPresetConfig] = None  # None => detected from the trace
-    quantile_stats: Optional[bool] = False
-    time_approximate: Optional[bool] = True
+    quantile_stats: bool = False
+    time_approximate: bool = True
     time_granularity: PositiveFloat = 1.0
     time_resolution: PositiveFloat = 1e6
-    time_sliced: Optional[bool] = False
+    time_sliced: bool = False
+    # When trace_path points at a dftracer_organize output dir (has manifest.json),
+    # restrict loading to these groups. None or empty means "read everything".
+    trace_groups: Optional[List[str]] = None
     # Compute a layer's views in this process when its main view is provably smaller
     # than this. The per-view Dask machinery costs seconds regardless of size,
     # and these frames are routinely a few hundred rows. 0 keeps everything on
@@ -331,34 +40,7 @@ class AnalyzerConfig:
     view_materialize_max_bytes: NonNegativeInt = 256 * 1024**2
 
 
-@dataclass(config=_CHECKED)
-class DFTracerAnalyzerConfig(AnalyzerConfig):
-    assign_epochs: Optional[bool] = False
-    # When trace_path points at a dftracer_organize output dir (has manifest.json),
-    # restrict loading to these groups. None or empty means "read everything".
-    trace_groups: Optional[List[str]] = None
-
-
-def _default_local_directory() -> str:
-    root = os.environ.get("DFTRACER_DASK_LOCAL_DIR", os.environ.get("TMPDIR", "/tmp"))
-    return f"{root}/dftracer-{os.environ.get('USER', 'anon')}/0"
-
-
-@dataclass(config=_CHECKED)
-class ClusterConfig:
-    # Dask worker scratch dir, overridable via DFTRACER_DASK_LOCAL_DIR (then
-    # TMPDIR, then /tmp), under a per-user subpath.
-    local_directory: Optional[str] = dc.field(default_factory=_default_local_directory)
-
-
-@dataclass(config=_CHECKED)
-class ExternalClusterConfig(ClusterConfig):
-    restart_on_connect: Optional[bool] = False
-    scheduler_address: Optional[str] = None  # required
-
-
-@dataclass(config=_CHECKED)
-class AutoClusterConfig(ClusterConfig):
+class AutoClusterConfig(ConfigModel):
     """Start in this process, and fall back to a local cluster if the trace is big.
 
     The scan runs here first, one file group at a time, accumulating the
@@ -374,20 +56,21 @@ class AutoClusterConfig(ClusterConfig):
     size varies about twentyfold, so no threshold on file size predicts this.
     """
 
+    kind: Literal["auto"] = "auto"
     # Aggregated frame bytes, not trace bytes on disk. Generous next to what the
     # fixtures produce (under a megabyte), while staying well inside the memory
     # a single process can hold as frames.
     max_bytes: NonNegativeInt = 256 * 1024 * 1024
     # Used only if the budget is exceeded and a cluster has to be started.
     host: Optional[str] = None
+    local_directory: Optional[str] = None  # None => see `default_local_directory`
     memory_limit: Optional[int] = None
     n_workers: Optional[PositiveInt] = None
     processes: Optional[bool] = True
     silence_logs: Optional[int] = logging.CRITICAL
 
 
-@dataclass(config=_CHECKED)
-class InProcessClusterConfig(ClusterConfig):
+class InProcessClusterConfig(ConfigModel):
     """Run the analysis in this process, with no scheduler and no workers.
 
     Everything the analyzer would send to a cluster is executed inline by
@@ -402,98 +85,123 @@ class InProcessClusterConfig(ClusterConfig):
     whole trace is read here rather than staying spread across workers.
     """
 
+    kind: Literal["none"] = "none"
     local_directory: Optional[str] = None
 
 
-@dataclass(config=_CHECKED)
-class JobQueueClusterSchedulerConfig:
-    dashboard_address: Optional[str] = None
-    host: Optional[str] = dc.field(default_factory=socket.gethostname)
+class ExternalClusterConfig(ConfigModel):
+    """Connect to a cluster that is already running, such as one from `dfanalyzer-cluster`."""
+
+    kind: Literal["external"] = "external"
+    scheduler_address: str
+    local_directory: Optional[str] = None
+    restart_on_connect: bool = False
 
 
-@dataclass(config=_CHECKED)
-class JobQueueClusterConfig(ClusterConfig):
-    cores: PositiveInt = 16  # ncores
-    death_timeout: Optional[int] = 60
-    # Further arguments of the cluster class, set with `+cluster.<name>=<value>`.
-    extra: Dict[str, Any] = dc.field(default_factory=dict)
-    job_directives_skip: Optional[List[str]] = dc.field(default_factory=list)
-    job_extra_directives: Optional[List[str]] = dc.field(default_factory=list)
-    log_directory: Optional[str] = ""
-    memory: Optional[str] = None
-    processes: Optional[PositiveInt] = 1  # nnodes
-    scheduler_options: Optional[JobQueueClusterSchedulerConfig] = dc.field(
-        default_factory=JobQueueClusterSchedulerConfig
-    )
-
-
-@dataclass(config=_CHECKED)
-class LocalClusterConfig(ClusterConfig):
-    # Further arguments of `LocalCluster`, set with `+cluster.<name>=<value>`.
-    extra: Dict[str, Any] = dc.field(default_factory=dict)
+class LocalClusterConfig(ConfigModel):
+    kind: Literal["local"] = "local"
+    # Further arguments of `LocalCluster`.
+    extra: Dict[str, Untyped] = {}
     host: Optional[str] = None
+    local_directory: Optional[str] = None  # None => see `default_local_directory`
     memory_limit: Optional[int] = None
     n_workers: Optional[PositiveInt] = None
     processes: Optional[bool] = True
     silence_logs: Optional[int] = logging.CRITICAL
 
 
-@dataclass(config=_CHECKED)
+class JobQueueSchedulerConfig(ConfigModel):
+    dashboard_address: Optional[str] = None
+    host: Optional[str] = None  # None => the name of this host
+
+
+class JobQueueClusterConfig(ConfigModel):
+    cores: PositiveInt = 16  # ncores
+    death_timeout: Optional[int] = 60
+    # Further arguments of the cluster class.
+    extra: Dict[str, Untyped] = {}
+    job_directives_skip: List[str] = []
+    job_extra_directives: List[str] = []
+    local_directory: Optional[str] = None  # None => see `default_local_directory`
+    log_directory: Optional[str] = ""
+    memory: Optional[str] = None
+    processes: Optional[PositiveInt] = 1  # nnodes
+    scheduler_options: JobQueueSchedulerConfig = Field(default_factory=JobQueueSchedulerConfig)
+
+
 class LSFClusterConfig(JobQueueClusterConfig):
+    kind: Literal["lsf"] = "lsf"
     use_stdin: Optional[bool] = True
 
 
-@dataclass(config=_CHECKED)
 class PBSClusterConfig(JobQueueClusterConfig):
-    pass
+    kind: Literal["pbs"] = "pbs"
 
 
-@dataclass(config=_CHECKED)
 class SLURMClusterConfig(JobQueueClusterConfig):
-    pass
+    kind: Literal["slurm"] = "slurm"
 
 
-@dataclass(config=_CHECKED)
-class OutputConfig:
-    compact: Optional[bool] = False
-    name: Optional[str] = ""
-    root_only: Optional[bool] = True
-    view_names: Optional[List[str]] = dc.field(default_factory=list)
+ClusterConfig = Annotated[
+    Union[
+        AutoClusterConfig,
+        ExternalClusterConfig,
+        InProcessClusterConfig,
+        LocalClusterConfig,
+        LSFClusterConfig,
+        PBSClusterConfig,
+        SLURMClusterConfig,
+    ],
+    Field(discriminator="kind"),
+]
 
 
-@dataclass(config=_CHECKED)
-class ConsoleOutputConfig(OutputConfig):
-    show_debug: Optional[bool] = False
-    show_header: Optional[bool] = True
+class BaseOutputConfig(ConfigModel):
+    compact: bool = False
+    name: str = ""
+    root_only: bool = True
+    view_names: List[str] = []
 
 
-@dataclass(config=_CHECKED)
-class JSONOutputConfig(OutputConfig):
-    file_path: Optional[str] = ""
+class ConsoleOutputConfig(BaseOutputConfig):
+    kind: Literal["console"] = "console"
+    show_debug: bool = False
+    show_header: bool = True
 
 
-@dataclass(config=_CHECKED)
-class CSVOutputConfig(OutputConfig):
-    pass
+class JSONOutputConfig(BaseOutputConfig):
+    kind: Literal["json"] = "json"
+    path: Optional[str] = None  # None => "<run_dir>/dfanalyzer_output.json"
 
 
-@dataclass(config=_CHECKED)
-class SQLiteOutputConfig(OutputConfig):
-    run_db_path: Optional[str] = ""
+class CSVOutputConfig(BaseOutputConfig):
+    kind: Literal["csv"] = "csv"
 
 
-@dataclass(config=_CHECKED)
-class FileOutputConfig(OutputConfig):
-    path: str = ""
+class SQLiteOutputConfig(BaseOutputConfig):
+    kind: Literal["sqlite"] = "sqlite"
+    path: Optional[str] = None
 
 
-@dataclass(config=_CHECKED)
-class FactsConfig:
+class FileOutputConfig(BaseOutputConfig):
+    kind: Literal["file"] = "file"
+    path: Optional[str] = None  # None => "<run_dir>"
+
+
+OutputConfig = Annotated[
+    Union[ConsoleOutputConfig, JSONOutputConfig, CSVOutputConfig, SQLiteOutputConfig, FileOutputConfig],
+    Field(discriminator="kind"),
+]
+
+
+class FactsConfig(ConfigModel):
     enabled: bool = False
-    eval_mode: Literal["rule", "metric"] = "rule"  # how facts are built: 'rule' (YAML conditions) | 'metric' (metric-score driven)
-    eval_rule_file: str = ""  # consulted when eval_mode == 'rule'
+    # How facts are built: from the conditions of a YAML rule file, or from metric scores.
+    eval_mode: Literal["rule", "metric"] = "rule"
+    eval_rule_file: str = ""  # used when eval_mode == "rule"
     emit_flat_views: bool = True
-    emit_mode: Literal["aggregate", "detail"] = "aggregate"  # fact granularity: 'aggregate' (per-view rollup) | 'detail' (per-entity)
+    # One fact per view, or one per entity.
+    emit_mode: Literal["aggregate", "detail"] = "aggregate"
     strict_time_semantics: bool = True
     allow_mixed_time_aggregates: bool = False
 
@@ -502,107 +210,129 @@ def _default_run_dir() -> str:
     return time.strftime("outputs/%Y-%m-%d/%H-%M-%S")
 
 
-@dataclass(config=_CHECKED)
-class Config:
-    analyzer: AnalyzerConfig = dc.field(default_factory=DFTracerAnalyzerConfig)
-    cluster: ClusterConfig = dc.field(default_factory=AutoClusterConfig)
-    debug: Optional[bool] = False
-    facts: FactsConfig = dc.field(default_factory=FactsConfig)
-    exclude_characteristics: Optional[List[str]] = dc.field(default_factory=list)
-    logical_view_types: Optional[bool] = False
+class Config(ConfigModel):
+    trace_path: Optional[str] = None
+    # Holds the log file, and the checkpoints and output files that are given no path.
+    run_dir: str = Field(default_factory=_default_run_dir)
+    preset: Preset = Field(default_factory=lambda: Preset(extends=DETECT))
+    analyzer: AnalyzerConfig = Field(default_factory=AnalyzerConfig)
+    cluster: ClusterConfig = Field(default_factory=AutoClusterConfig)
+    output: OutputConfig = Field(default_factory=ConsoleOutputConfig)
+    facts: FactsConfig = Field(default_factory=FactsConfig)
+    view_types: List[str] = [COL_TIME_RANGE]
+    logical_view_types: bool = False
+    exclude_characteristics: List[str] = []
+    metric_boundaries: Dict[str, Dict[str, Untyped]] = {}
+    unoverlapped_posix_only: bool = False
     # Level of the dftracer-utils logger on stderr; debug=true overrides it with "debug".
     # dfanalyzer's own log always goes to the log file in the run directory.
     log_level: Literal["trace", "debug", "info", "warn", "warning", "error", "off", "none"] = "warn"
-    metric_boundaries: Optional[ViewMetricBoundaries] = dc.field(default_factory=dict)
-    output: OutputConfig = dc.field(default_factory=ConsoleOutputConfig)
-    # Holds the log file, and the checkpoints and output files that are given no path.
-    run_dir: str = dc.field(default_factory=_default_run_dir)
-    trace_path: Optional[str] = None
-    verbose: Optional[bool] = False
-    view_types: Optional[List[str]] = dc.field(default_factory=lambda: [COL_TIME_RANGE])
-    unoverlapped_posix_only: Optional[bool] = False
+    debug: bool = False
+    verbose: bool = False
 
 
-@dataclass(config=_CHECKED)
-class ClusterAppConfig:
-    """The config of `dfanalyzer-cluster`."""
+# Sections that can be given as one word, and the field that the word is for.
+_SHORTHANDS = {"analyzer": "kind", "cluster": "kind", "output": "kind", "preset": "extends"}
 
-    cluster: ClusterConfig = dc.field(default_factory=LocalClusterConfig)
-    debug: Optional[bool] = False
-    verbose: Optional[bool] = False
+Setting = Union[str, Tuple[str, Any]]
 
 
-PRESET_CONFIGS = {
-    "posix": AnalyzerPresetConfigPOSIX,
-    "auto": AnalyzerPresetConfigAuto,
-    "dlio": AnalyzerPresetConfigDLIO,
-    "ai": AnalyzerPresetConfigAI,
-}
+def _section(key: str, value: Any) -> Any:
+    return {_SHORTHANDS[key]: value} if key in _SHORTHANDS and isinstance(value, str) else value
 
-# Clusters that `dfanalyzer-cluster` can start.
-CLUSTER_APP_GROUPS = {
-    "cluster": {
-        "local": LocalClusterConfig,
-        "lsf": LSFClusterConfig,
-        "pbs": PBSClusterConfig,
-        "slurm": SLURMClusterConfig,
-    },
-}
 
-CONFIG_GROUPS = {
-    "analyzer": {"dftracer": DFTracerAnalyzerConfig},
-    "analyzer/preset": PRESET_CONFIGS,
-    "cluster": {
-        "auto": AutoClusterConfig,
-        "external": ExternalClusterConfig,
-        "none": InProcessClusterConfig,
-        **CLUSTER_APP_GROUPS["cluster"],
-    },
-    "output": {
-        "console": ConsoleOutputConfig,
-        "json": JSONOutputConfig,
-        "csv": CSVOutputConfig,
-        "sqlite": SQLiteOutputConfig,
-        "file": FileOutputConfig,
-    },
-}
+def load_config(
+    settings: Iterable[Setting] = (),
+    document: Optional[Mapping[str, Any]] = None,
+    default_cluster: str = "auto",
+) -> Config:
+    """The config of `document`, such as a YAML file has, with `settings` on top.
 
+    A setting is `"key=value"`, or a key with a parsed value. The ones that choose a preset, a
+    cluster or an output come first whatever the order, and drop what was set for another choice.
+    """
+    config: Document = {
+        "preset": {"extends": DETECT},
+        "cluster": {"kind": default_cluster},
+        "output": {"kind": "console"},
+    }
+    for key, value in copy.deepcopy(dict(document or {})).items():
+        value = _section(key, value)
+        same_kind = isinstance(value, dict) and value.get("kind", config.get(key, {}).get("kind")) == config.get(
+            key, {}
+        ).get("kind")
+        if key in ("cluster", "output") and same_kind:
+            config[key].update(value)
+        else:
+            config[key] = value
+
+    settings = list(settings)
+    pairs = [translate_old_setting(s) if isinstance(s, str) else s for s in settings]
+    _warn_about_hydra(settings)
+    for key, value in sorted(pairs, key=lambda pair: pair[0] not in _SHORTHANDS):
+        value = _section(key, value)
+        if key in _SHORTHANDS and isinstance(value, dict):
+            field, current = _SHORTHANDS[key], config.get(key)
+            if isinstance(current, dict) and len(value) == 1 and current.get(field) == value.get(field):
+                continue
+        set_value(config, key, value)
+    return validate(Config, config)
+
+
+# Keys of the versions that used Hydra.
 _HYDRA_RUN_DIR_KEYS = ("hydra.run.dir", "hydra.runtime.output_dir")
+_RENAMED = {
+    **dict.fromkeys(_HYDRA_RUN_DIR_KEYS, "run_dir"),
+    "analyzer/preset": "preset",
+    "output.file_path": "output.path",
+    "output.run_db_path": "output.path",
+}
+_OLD_PRESET_KEYS = {
+    "async_layers": "preset.layers.<layer>.is_async",
+    "auto_layers_by_category": "preset.discover_layers",
+    "derived_metrics": "preset.layers.<layer>.metrics",
+    "layer_defs": "preset.layers.<layer>.where",
+    "layer_deps": "preset.layers.<layer>.parent",
+    "size_derived_metrics": "preset.layers.<layer>.size_metrics",
+    "size_layers": "preset.layers.<layer>.sizes",
+}
 
 
-def _translate_hydra_overrides(overrides: Iterable[str]) -> List[str]:
-    """Turn the Hydra keys for the run directory into `run_dir`, and refuse the other ones."""
-    translated = []
-    run_dirs = set()
-    for override in overrides:
-        key, _, value = override.lstrip("+~").partition("=")
-        if key in _HYDRA_RUN_DIR_KEYS:
-            run_dirs.add(value)
-            override = f"run_dir={value}"
-        elif key.startswith(("hydra.", "hydra/")):
-            raise ConfigError(f"{override!r}: dfanalyzer no longer uses Hydra; the run directory is set with run_dir=")
-        translated.append(override)
+def translate_old_setting(text: str) -> Tuple[str, Any]:
+    """Parse a setting, also one in the form that Hydra took: `+key=value`, `~key` or an old key."""
+    body = text.lstrip("+~")
+    key, _, value = body.partition("=")
+    if text.startswith("~"):
+        body, value = f"{key}=null", "null"
+    if key in _RENAMED:
+        body = f"{_RENAMED[key]}={value}"
+    elif key.startswith(("hydra.", "hydra/")):
+        raise ConfigError(f"{text!r}: dfanalyzer no longer uses Hydra; the run directory is set with run_dir=")
+    elif key.startswith("analyzer.preset."):
+        field = key.split(".")[2]
+        if field in _OLD_PRESET_KEYS:
+            raise ConfigError(f"{text!r}: presets are now defined per layer; use {_OLD_PRESET_KEYS[field]}")
+        body = body[len("analyzer.") :]
+    elif text.startswith("+") and re.fullmatch(r"cluster\.\w+", key) and not _is_cluster_field(key[len("cluster.") :]):
+        body = f"cluster.extra.{body[len('cluster.') :]}"
+    return parse_setting(body)
+
+
+def _is_cluster_field(name: str) -> bool:
+    return any(name in model.model_fields for model in (AutoClusterConfig, ExternalClusterConfig, LSFClusterConfig))
+
+
+def _warn_about_hydra(settings: Iterable[Setting]) -> None:
+    given = {s.lstrip("+").partition("=")[::2] for s in settings if isinstance(s, str)}
+    run_dirs = {value for key, value in given if key in _HYDRA_RUN_DIR_KEYS}
     if len(run_dirs) > 1:
         raise ConfigError(f"{' and '.join(_HYDRA_RUN_DIR_KEYS)} differ; set one directory with run_dir=")
     if run_dirs:
         warnings.warn(f"{', '.join(_HYDRA_RUN_DIR_KEYS)} are deprecated, use run_dir=", FutureWarning, stacklevel=3)
-    return translated
 
 
-def load_config(overrides: Iterable[str] = ()) -> Config:
-    """The default config with `overrides` applied; see `overrides.py` for their syntax."""
-    return apply_overrides(Config(), _translate_hydra_overrides(overrides), CONFIG_GROUPS)
-
-
-def resolve_config(config: Config) -> Config:
-    """A copy of `config` with the paths that default to the run directory filled in."""
-    config = copy.deepcopy(config)
-    if config.analyzer.checkpoint_dir is None:
-        config.analyzer.checkpoint_dir = f"{config.run_dir}/checkpoints"
-    if isinstance(config.output, JSONOutputConfig) and not config.output.file_path:
-        config.output.file_path = f"{config.run_dir}/dfanalyzer_output.json"
-    if isinstance(config.output, FileOutputConfig) and not config.output.path:
-        config.output.path = config.run_dir
-    if isinstance(config.cluster, ExternalClusterConfig) and not config.cluster.scheduler_address:
-        raise ConfigError("cluster=external needs cluster.scheduler_address=<address>")
-    return config
+def config_document(config: Config) -> Document:
+    """What to save of `config` so that `load_config` gives it again, for a run of its own."""
+    document = config.model_dump(exclude={"run_dir"})
+    document["preset"] = config.preset.model_dump(exclude_unset=True)
+    return document

@@ -87,6 +87,11 @@ def _pandas_source(expr: str) -> str:
     return tokenize.untokenize(tokens).strip()
 
 
+def check_expression(expr: str) -> None:
+    """Raise a SyntaxError or ValueError when `expr` cannot be parsed."""
+    _parse(expr)
+
+
 def _parse(expr: str) -> tuple[str | None, ast.expr]:
     """The assignment target of `expr` (None without one) and the tree of its value."""
     tree = ast.parse(_pandas_source(expr), mode="exec")

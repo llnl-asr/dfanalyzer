@@ -1,0 +1,7 @@
+# Any trace: one layer per `cat` found in it, below a layer with every event.
+discover_layers: true
+layers:
+  app:
+    where: null  # every event; the only layer when the trace has no `cat`
+logical_views:
+  file_name: null

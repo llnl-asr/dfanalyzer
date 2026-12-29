@@ -1,5 +1,4 @@
 import abc
-import copy
 import dataclasses as dc
 import hashlib
 import itertools as it
@@ -22,7 +21,7 @@ from .analysis_utils import (
 )
 from .checkpoint_table import FORMAT_TAG, read_table, write_table
 from .cluster import AutoClient, NullClient
-from .config import CHECKPOINT_VIEWS, AnalyzerPresetConfig, FactsConfig
+from .config import CHECKPOINT_VIEWS, FactsConfig
 from .facts.engine import FactPipeline
 from .constants import (
     COL_COUNT,
@@ -35,6 +34,7 @@ from .constants import (
     VIEW_TYPES,
     Layer,
 )
+from .presets import Preset, PresetLayer, resolve_preset
 from .types import (
     AnalysisResult,
     ReadTraceResult,
@@ -104,7 +104,7 @@ def _outer_join_on_index(left: DataFrame, right: DataFrame) -> DataFrame:
 class Analyzer(abc.ABC):
     def __init__(
         self,
-        preset: AnalyzerPresetConfig,
+        preset: Preset,
         checkpoint: bool = True,
         checkpoint_dir: str = "",
         debug: bool = False,
@@ -122,7 +122,7 @@ class Analyzer(abc.ABC):
         """Initializes the Analyzer instance.
 
         Args:
-            preset: The configuration preset for the analyzer.
+            preset: The layers and what is measured in them. It may extend another preset by name.
             checkpoint: Whether to enable checkpointing of intermediate results.
             checkpoint_dir: Directory to store checkpoint data.
             debug: Whether to enable debug mode.
@@ -151,14 +151,14 @@ class Analyzer(abc.ABC):
         self.profile_distribution = profile_distribution
         self.profile_time_granularity = profile_time_granularity
         self.quantile_stats = quantile_stats
-        self.layers = list(preset.layer_defs.keys())
+        self.preset = resolve_preset(preset)
+        self.layers = list(self.preset.layers)
         # Facts pipeline (additive): off unless facts.enabled. When on, builds the
         # rule/metric pipeline that _analyze_hlm runs over the flat views.
         self.facts_config = self._build_facts_config(facts_config)
         self.fact_pipeline = None
         self._build_fact_pipeline()
-        self.logical_views = copy.deepcopy(preset.logical_views or {})
-        self.preset = preset
+        self.logical_views = self.preset.logical_views
         self.time_approximate = time_approximate
         self.time_granularity = time_granularity
         self.time_resolution = time_resolution
@@ -256,7 +256,7 @@ class Analyzer(abc.ABC):
         return sorted(cats - {"dftracer"})
 
     @classmethod
-    def _category_layers_from_cats(cls, cats: List[str]):
+    def _category_layers_from_cats(cls, cats: List[str]) -> Dict[str, PresetLayer]:
         """Build nested layers from ``cat`` values. pydftracer supports dotted
         categories (``ai.data.io``), so each dotted prefix becomes a parent layer
         that also matches its descendants."""
@@ -270,25 +270,19 @@ class Analyzer(abc.ABC):
         taken: set = set()
         key_of = {node: cls._category_layer_key(node, taken) for node in nodes}
 
-        layer_defs: Dict[str, Optional[str]] = {"app": None}
-        layer_deps: Dict[str, Optional[str]] = {"app": None}
-        derived_metrics: Dict[str, Dict[str, str]] = {"app": {}}
-        size_layers: List[str] = []
+        layers = {"app": PresetLayer(where=None)}
         for node in nodes:
-            key = key_of[node]
             # json.dumps quotes/escapes the cat so query-significant characters cannot
             # break (or inject into) the expression.
-            literal = json.dumps(node)
+            where = f"cat == {json.dumps(node)}"
             if any(other.startswith(f"{node}.") for other in nodes):
-                layer_defs[key] = f'cat == {literal} or cat.str.startswith({json.dumps(node + ".")})'
-            else:
-                layer_defs[key] = f"cat == {literal}"
-            parent = node.rsplit(".", 1)[0] if "." in node else None
-            layer_deps[key] = key_of[parent] if parent else "app"
-            derived_metrics[key] = {}
-            if node.startswith(SIZE_CATEGORY_PREFIXES):
-                size_layers.append(key)
-        return layer_defs, layer_deps, derived_metrics, size_layers
+                where += f" or cat.str.startswith({json.dumps(node + '.')})"
+            layers[key_of[node]] = PresetLayer(
+                where=where,
+                parent=key_of[node.rsplit(".", 1)[0]] if "." in node else "app",
+                sizes=node.startswith(SIZE_CATEGORY_PREFIXES),
+            )
+        return layers
 
     def _build_category_layers(self, traces: DataFrame) -> None:
         """Rebuild the preset as an ``app`` boundary layer plus nested layers per
@@ -299,18 +293,8 @@ class Analyzer(abc.ABC):
         if not cats:
             return
 
-        layer_defs, layer_deps, derived_metrics, size_layers = self._category_layers_from_cats(cats)
-
-        # A new object, so the preset the caller passed in is left as it was.
-        self.preset = dc.replace(
-            self.preset,
-            layer_defs=layer_defs,
-            layer_deps=layer_deps,
-            derived_metrics=derived_metrics,
-            size_layers=size_layers,
-            size_derived_metrics={},
-        )
-        self.layers = list(layer_defs.keys())
+        self.preset = self.preset.model_copy(update={"layers": self._category_layers_from_cats(cats)})
+        self.layers = list(self.preset.layers)
         self._build_fact_pipeline()  # was configured for the pre-discovery layer set
         logger.info("Built category layers", layers=self.layers)
 
@@ -375,7 +359,7 @@ class Analyzer(abc.ABC):
                 raw_stats = self.read_stats(traces=traces, profiles=profiles, view_types=proc_view_types)
             with log_block("postread_trace"):
                 traces = self.postread_trace(traces=traces, view_types=proc_view_types)
-            if getattr(self.preset, "auto_layers_by_category", False):
+            if self.preset.discover_layers:
                 with log_block("build_category_layers"):
                     self._build_category_layers(traces=traces)
             with log_block("set_size_bins"):
@@ -848,7 +832,7 @@ class Analyzer(abc.ABC):
         return self.get_checkpoint_name(CHECKPOINT_RAW_STATS, view_types=view_types)
 
     def get_time_boundary_layer(self):
-        return list(self.preset.layer_defs)[0]
+        return next(iter(self.preset.layers))
 
     def get_total_event_count(self, traces: DataFrame) -> int:
         """Computes the total number of I/O events in the traces.
@@ -1089,7 +1073,8 @@ class Analyzer(abc.ABC):
                 main_views = {}
                 views = {}
                 view_keys = set()
-                for layer, layer_condition in self.preset.layer_defs.items():
+                for layer, preset_layer in self.preset.layers.items():
+                    layer_condition = preset_layer.where
                     layer_hlm = None
                     if layer_main_views is not None and layer in layer_main_views:
                         layer_main_view = layer_main_views[layer]
@@ -1173,7 +1158,7 @@ class Analyzer(abc.ABC):
                     if view_key in checkpointed_flat_views:
                         continue
                     view_type = view_key[-1]
-                    top_layer = list(self.preset.layer_defs)[0]
+                    top_layer = next(iter(self.preset.layers))
                     time_proc_suffix = "time_sum" if self.is_view_process_based(view_key) else "time_proc_max"
                     # Row order depends on the engine and its partition count, and the
                     # last bits of the `_frac_total` sums follow it. A percentile rank
@@ -1182,7 +1167,7 @@ class Analyzer(abc.ABC):
                     with log_block("calculate_metric_boundary", view_key=view_key):
                         time_boundary = flat_views[view_key][f"{top_layer}_{time_proc_suffix}"].sum()
                         metric_boundaries.setdefault(view_type, {})
-                        for layer in self.preset.layer_defs:
+                        for layer in self.preset.layers:
                             metric_boundaries[view_type][f"{layer}_{time_proc_suffix}"] = time_boundary
                     with log_block("process_flat_view", view_key=view_key):
                         # Process flat views to compute metrics and scores
@@ -1212,7 +1197,7 @@ class Analyzer(abc.ABC):
             _metric_boundaries=metric_boundaries,
             additional_metrics={
                 view_type: list(metrics.keys())
-                for view_type, metrics in (self.preset.additional_metrics or {}).items()
+                for view_type, metrics in self.preset.additional_metrics.items()
             },  # type: ignore
             analysis_facts=output_analysis_facts,
             checkpoint_dir=self.checkpoint_dir,
@@ -1370,10 +1355,9 @@ class Analyzer(abc.ABC):
         hlm: DataFrame,
         view_types: List[ViewType],
     ) -> DataFrame:
+        preset_layer = self.preset.layers[layer]
         with log_block("drop_and_set_metrics", layer=layer):
-            size_layers = {configured_layer.lower() for configured_layer in (self.preset.size_layers or [])}
-            keep_size_for_layer = layer.lower() in size_layers
-            if not keep_size_for_layer:
+            if not preset_layer.has_sizes:
                 size_cols = [col for col in hlm.columns if col.startswith("size")]
                 hlm = hlm.drop(columns=size_cols)
                 if "file_name" in hlm.columns:
@@ -1383,8 +1367,8 @@ class Analyzer(abc.ABC):
                 hlm,
                 view_types,
                 self.time_sliced,
-                derived_metrics=self.preset.derived_metrics[layer],
-                size_derived_metrics=(self.preset.size_derived_metrics or {}).get(layer.lower(), []),
+                derived_metrics=preset_layer.all_metrics,
+                size_derived_metrics=preset_layer.all_size_metrics,
             )
         return main_view
 
@@ -1413,11 +1397,11 @@ class Analyzer(abc.ABC):
                 flat_view,
                 is_view_process_based=is_view_process_based,
                 layers=self.layers,
-                layer_deps=self.preset.layer_deps,
-                async_layers=self.preset.async_layers,
-                derived_metrics=self.preset.derived_metrics,
+                layer_deps={name: layer.parent for name, layer in self.preset.layers.items()},
+                async_layers=[name for name, layer in self.preset.layers.items() if layer.is_async],
+                derived_metrics={name: layer.all_metrics for name, layer in self.preset.layers.items()},
                 time_boundary_layer=self.get_time_boundary_layer(),
-                additional=(self.preset.additional_metrics or {}).get(view_type, {}),
+                additional=self.preset.additional_metrics.get(view_type, {}),
                 time_interval=self.time_granularity,
             )
         if system_metrics is not None and system_metrics.num_rows and COL_TIME_RANGE in view_key:

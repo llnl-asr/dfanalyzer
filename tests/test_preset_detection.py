@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from dftracer.analyzer.utils.preset_utils import classify_categories, detect_preset
+from dftracer.analyzer.presets import classify_categories, detect_preset
 
 pytestmark = [pytest.mark.smoke, pytest.mark.full]
 
@@ -56,7 +56,7 @@ def test_library_logging_is_quiet_by_default_and_switchable():
     from dftracer.analyzer.utils.log_utils import configure_library_logging
     from dftracer.utils.runtime import get_log_level
 
-    assert Config.log_level == "warn"
+    assert Config().log_level == "warn"
     try:
         configure_library_logging("debug")
         assert get_log_level() == "debug"
@@ -208,7 +208,7 @@ def test_cli_picks_preset_from_trace(tmp_path, flavor):
 
 def test_cli_explicit_preset_skips_detection(tmp_path):
     trace = write_flavor_trace(tmp_path / "trace", "dlio")
-    result = run_cli(trace, tmp_path / "run", "analyzer/preset=posix")
+    result = run_cli(trace, tmp_path / "run", "preset=posix")
     assert result.returncode == 0, result.stderr[-2000:]
     assert detected_presets(tmp_path / "run") == []
 
@@ -235,7 +235,6 @@ def init_notebook_style(trace, run_dir, *overrides):
     run_dir.mkdir(parents=True, exist_ok=True)
     return init_analyzer(
         [
-            "analyzer=dftracer",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={run_dir}/checkpoints",
             "cluster=none",
@@ -256,7 +255,7 @@ def test_init_analyzer_picks_preset_from_trace(tmp_path, flavor):
 
 def test_init_analyzer_explicit_preset_wins(tmp_path):
     trace = write_flavor_trace(tmp_path / "trace", "dlio")
-    instance = init_notebook_style(trace, tmp_path / "run", "analyzer/preset=posix")
+    instance = init_notebook_style(trace, tmp_path / "run", "preset=posix")
     assert instance.analyzer.preset.name == "posix"
     instance.shutdown()
 

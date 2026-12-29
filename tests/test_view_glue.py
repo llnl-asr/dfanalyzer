@@ -40,8 +40,7 @@ def _main_view() -> DataFrame:
 def analyzer(tmp_path: pathlib.Path, trace_copy):
     dfa = init_analyzer(
         [
-            "analyzer=dftracer",
-            "analyzer/preset=posix",
+            "preset=posix",
             "analyzer.checkpoint=False",
             f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
             "cluster=none",

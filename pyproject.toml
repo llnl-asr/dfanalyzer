@@ -44,8 +44,8 @@ dev = [
 parquet = []
 
 [project.scripts]
-dfanalyzer = "dftracer.analyzer.__main__:main"
-dfanalyzer-cluster = "dftracer.analyzer.cluster:main"
+dfanalyzer = "dftracer.analyzer.cli:main"
+dfanalyzer-cluster = "dftracer.analyzer.cli:cluster_main"
 
 [project.urls]
 documentation = "https://dfanalyzer.readthedocs.io/en/latest/"

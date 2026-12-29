@@ -72,8 +72,7 @@ BLOCK_THIRD_PARTY = "import sys\nfor _m in ('numpy', 'pandas', 'pyarrow'):\n    
 
 def _run(tmp_path: pathlib.Path, trace_path: str, preset: str, output: str, workers: int, prelude: str = "") -> dict:
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         "analyzer.checkpoint=True",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         "facts.enabled=True",

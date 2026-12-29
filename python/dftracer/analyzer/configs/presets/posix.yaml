@@ -1,0 +1,5 @@
+# POSIX and STDIO calls of any workload.
+layers:
+  posix:
+    where: 'cat.str.contains("posix|stdio")'
+    io: true

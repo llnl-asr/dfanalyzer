@@ -77,8 +77,7 @@ def main(dataset: str, preset: str, out: pathlib.Path) -> None:
 
     cluster = LocalCluster(processes=False, protocol="tcp")
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp}/checkpoints",
         "cluster=external",

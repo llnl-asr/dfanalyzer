@@ -79,8 +79,7 @@ def mixed_file_trace(tmp_path: pathlib.Path) -> str:
 
 def _analyze(trace_path, tmp_path, dask_cluster, view_types="[time_range]"):
     dfa = init_analyzer([
-        "analyzer=dftracer",
-        "analyzer/preset=auto",
+        "preset=auto",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         "cluster=external",

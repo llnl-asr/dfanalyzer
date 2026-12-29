@@ -332,9 +332,10 @@ class DFTracerAnalyzer(Analyzer):
 
         with log_block("assign_epochs"):
             if self.assign_epochs:
-                if "epoch" not in self.preset.layer_defs:
+                epoch = self.preset.layers.get("epoch")
+                if epoch is None or epoch.where is None:
                     raise ValueError("Epoch layer definition is missing")
-                epochs = query(traces, self.preset.layer_defs["epoch"])
+                epochs = query(traces, epoch.where)
                 epochs = epochs.sort_values(["pid", "time_start"]).reset_index(drop=True)
                 epochs["epoch"] = epochs.groupby("pid").cumcount()["cumcount"].astype("int64") + 1
                 epoch_boundaries = epochs[["pid", "time_start", "time_end", "epoch"]]

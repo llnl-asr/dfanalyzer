@@ -1,5 +1,4 @@
 import copy
-import dataclasses as dc
 import structlog
 import warnings
 from contextlib import AbstractContextManager
@@ -9,13 +8,13 @@ from typing import Callable, Dict, Iterable, List, Optional, Union, cast
 
 from .analyzer import Analyzer
 from .cluster import ClientType, ClusterType, ExternalCluster, build_cluster, connect_cluster
-from .config import AnalyzerConfig, Config, DFTracerAnalyzerConfig, load_config, resolve_config
+from .config import Config, Setting, load_config
 from .dftracer import DFTracerAnalyzer
 from .output import Output, build_output
 from .overrides import ConfigError
+from .presets import Preset, detect_preset, resolve_preset
 from .types import ViewType
 from .utils.log_utils import configure_library_logging, configure_logging, log_block
-from .utils.preset_utils import choose_preset
 from .utils.warning_utils import filter_warnings
 
 
@@ -54,14 +53,14 @@ class DFAnalyzerInstance:
         if self.config.trace_path is None:
             raise ConfigError("trace_path is not set")
         return self.analyzer.analyze_trace(
-            exclude_characteristics=self.config.exclude_characteristics or [],
+            exclude_characteristics=self.config.exclude_characteristics,
             extra_columns=extra_columns,
             extra_columns_fn=extra_columns_fn,
-            logical_view_types=bool(self.config.logical_view_types),
-            metric_boundaries=copy.deepcopy(self.config.metric_boundaries or {}),
+            logical_view_types=self.config.logical_view_types,
+            metric_boundaries=copy.deepcopy(self.config.metric_boundaries),
             trace_path=self.config.trace_path,
             unoverlapped_posix_only=self.config.unoverlapped_posix_only,
-            view_types=view_types or cast(List[ViewType], self.config.view_types or []),
+            view_types=view_types or cast(List[ViewType], self.config.view_types),
         )
 
     def shutdown(self):
@@ -71,26 +70,36 @@ class DFAnalyzerInstance:
             self.cluster.close()
 
 
-def build_analyzer(config: AnalyzerConfig, **kwargs) -> Analyzer:
-    """The analyzer `config` describes. `kwargs` are the arguments that are not part of it."""
-    if not isinstance(config, DFTracerAnalyzerConfig):
-        raise ConfigError(f"no analyzer for {type(config).__name__}")
-    fields = {f.name: copy.deepcopy(getattr(config, f.name)) for f in dc.fields(config)}
-    return DFTracerAnalyzer(**fields, **kwargs)
+def build_analyzer(config: Config) -> Analyzer:
+    """The analyzer `config` describes. Reads the trace index when the preset depends on the trace."""
+    trace_path = config.trace_path
+    trace_groups = config.analyzer.trace_groups
+    # Without a trace there is nothing to detect, as in a notebook that passes the path later.
+    detect = (lambda: detect_preset(trace_path, trace_groups)) if trace_path else (lambda: "posix")
+    preset = Preset(**resolve_preset(config.preset, detect).model_dump(exclude_unset=True))
+    settings = config.analyzer.model_dump(exclude={"kind", "checkpoint_dir"})
+    return DFTracerAnalyzer(
+        preset=preset,
+        checkpoint_dir=config.analyzer.checkpoint_dir or f"{config.run_dir}/checkpoints",
+        debug=config.debug,
+        verbose=config.verbose,
+        facts_config=config.facts,
+        **settings,
+    )
 
 
 def init_analyzer(
-    config: Union[Config, Iterable[str]] = (),
+    config: Union[Config, Iterable[Setting]] = (),
     block: Callable[[str], AbstractContextManager] = log_block,
 ) -> DFAnalyzerInstance:
     """Set up logging, the cluster, the analyzer and the output.
 
-    `config` is a `Config`, or the overrides the command line takes, such as
-    `["analyzer/preset=ai", "trace_path=/path/to/traces"]`. `block` reports the setup steps.
+    `config` is a `Config`, or settings as the command line takes with `--set`, such as
+    `["preset=ai", "trace_path=/path/to/traces"]`. `block` reports the setup steps.
     """
     if isinstance(config, str):
-        raise TypeError("config must be a Config or a list of overrides, not one string")
-    config = resolve_config(config if isinstance(config, Config) else load_config(config))
+        raise TypeError("config must be a Config or a list of settings, not one string")
+    config = config.model_copy(deep=True) if isinstance(config, Config) else load_config(list(config))
 
     log_file = f"{config.run_dir}/{LOG_FILE_NAME}"
     log_level = "debug" if config.debug else "info"
@@ -108,22 +117,16 @@ def init_analyzer(
         client.run(configure_library_logging, library_log_level)
 
     with block("Analyzer setup"):
-        with log_block("detect_preset"):
-            config.analyzer.preset = choose_preset(config)
-        analyzer = build_analyzer(
-            config.analyzer,
-            debug=config.debug,
-            verbose=config.verbose,
-            facts_config=config.facts,
-        )
+        analyzer = build_analyzer(config)
         analyzer.use_client(client)
+        config.preset = Preset(**analyzer.preset.model_dump(exclude_unset=True))
 
     return DFAnalyzerInstance(
         analyzer=analyzer,
         client=client,
         cluster=cluster,
         config=config,
-        output=build_output(config.output),
+        output=build_output(config.output, config.run_dir),
     )
 
 

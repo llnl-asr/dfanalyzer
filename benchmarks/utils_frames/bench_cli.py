@@ -26,7 +26,7 @@ def _run(checkout: str, trace_dir: str, preset: str, overrides: list[str]) -> tu
             "-m",
             "dftracer.analyzer",
             "cluster=none",
-            f"analyzer/preset={preset}",
+            f"preset={preset}",
             "analyzer.checkpoint=False",
             f"trace_path={trace}",
             f"run_dir={work}/out",

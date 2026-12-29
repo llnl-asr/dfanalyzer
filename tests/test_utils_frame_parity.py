@@ -23,15 +23,11 @@ from dask.distributed import Client, LocalCluster
 from dftracer.analyzer.analysis_utils import build_view_rename_map
 from dftracer.analyzer.analyzer import Analyzer
 from dftracer.analyzer.checkpoint_table import read_table
-from dftracer.analyzer.config import (
-    AnalyzerPresetConfigAI,
-    AnalyzerPresetConfigDLIO,
-    AnalyzerPresetConfigPOSIX,
-)
 from dftracer.analyzer.constants import VIEW_TYPES
 from dftracer.analyzer.frames.flat_metrics import _total, process_flat_metrics, set_additional_metrics
 from dftracer.analyzer.frames.main_view import condition_masks, group_main_view, reconcile
 from dftracer.analyzer.frames.view import _derive_call_stats, aggregate_view
+from dftracer.analyzer.presets import Preset, resolve_preset
 from dftracer.analyzer.utils.expr_utils import extract_numerator_and_denominators
 from dftracer.utils import DataFrame, DType, Series, col
 from dftracer.utils.dask import DaskFrame
@@ -560,9 +556,9 @@ def test_view_std_of_a_group_with_an_infinite_value_is_missing_like_pandas():
 
 
 PRESETS = {
-    "dftracer-dlio": AnalyzerPresetConfigDLIO,
-    "dftracer-ai": AnalyzerPresetConfigAI,
-    "dftracer-posix": AnalyzerPresetConfigPOSIX,
+    "dftracer-dlio": resolve_preset(Preset(extends="dlio")),
+    "dftracer-ai": resolve_preset(Preset(extends="ai")),
+    "dftracer-posix": resolve_preset(Preset(extends="posix")),
 }
 
 
@@ -581,7 +577,7 @@ def test_main_view_matches_pandas_path(dataset, n, meta):
     # The Dask path that made these files wrote NaN in *_ops where count and time are missing; pandas gives NA.
     for name in expected.columns[expected.dtypes == "Float64"]:
         expected[name] = expected[name].mask(np.isnan(expected[name].to_numpy(dtype=float, na_value=np.nan)))
-    stub = SimpleNamespace(preset=PRESETS[dataset](), time_sliced=meta["time_sliced"])
+    stub = SimpleNamespace(preset=PRESETS[dataset], time_sliced=meta["time_sliced"])
     got = Analyzer._compute_main_view(stub, meta["layer"], hlm, meta["view_types"])
     assert_frames_match(got, expected)
 
@@ -816,7 +812,7 @@ def dask_client():
     "name, lines, preset",
     [
         ("hybrid", hybrid.TRACE_CONTENT, None),
-        ("full-hybrid", hybrid.FULL_TRACE_CONTENT, AnalyzerPresetConfigAI()),
+        ("full-hybrid", hybrid.FULL_TRACE_CONTENT, Preset(extends="ai")),
     ],
 )
 def test_reconcile_matches_pandas_path_on_hybrid_traces(dask_client, tmp_path, monkeypatch, name, lines, preset):
@@ -845,8 +841,8 @@ def test_reconcile_matches_pandas_path_on_hybrid_traces(dask_client, tmp_path, m
 def _preset_conditions() -> list:
     conditions = set()
     for preset in PRESETS.values():
-        for layer_metrics in preset().derived_metrics.values():
-            conditions.update(layer_metrics.values())
+        for layer in preset.layers.values():
+            conditions.update(layer.all_metrics.values())
     return sorted(conditions)
 
 
@@ -1108,12 +1104,12 @@ def test_main_view_with_more_conditions_than_int64_bits_matches_pandas():
 
 
 def _layer_args(preset, proc_based: bool) -> dict:
-    layers = list(preset.layer_defs)
+    layers = list(preset.layers)
     return {
         "layers": layers,
-        "layer_deps": preset.layer_deps,
-        "async_layers": preset.async_layers,
-        "derived_metrics": preset.derived_metrics,
+        "layer_deps": {name: layer.parent for name, layer in preset.layers.items()},
+        "async_layers": [name for name, layer in preset.layers.items() if layer.is_async],
+        "derived_metrics": {name: layer.all_metrics for name, layer in preset.layers.items()},
         "time_boundary_layer": layers[0],
         "is_view_process_based": proc_based,
     }
@@ -1129,7 +1125,7 @@ def _flat_views():
 @pytest.mark.parametrize("dataset, n", list(_flat_views()))
 def test_flat_metrics_match_pandas_path(dataset, n):
     flat = read_table(str(PARITY_DIR / dataset / f"flat_{n:03d}.pfw.gz"))
-    args = _layer_args(PRESETS[dataset](), flat.index_names()[-1] == "proc_name")
+    args = _layer_args(PRESETS[dataset], flat.index_names()[-1] == "proc_name")
     expected = set_view_metrics(flat.to_pandas(), None, args["is_view_process_based"])
     expected = set_cross_layer_metrics(expected, **args).sort_index(axis=1)
     got = process_flat_metrics(flat, additional={}, time_interval=1, **args)
@@ -1282,8 +1278,7 @@ def test_flat_views_match_baseline_through_the_analyzer(dask_client, trace_copy,
     from dftracer.analyzer import init_analyzer
 
     overrides = [
-        "analyzer=dftracer",
-        f"analyzer/preset={preset}",
+        f"preset={preset}",
         "analyzer.checkpoint=False",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         "cluster=external",

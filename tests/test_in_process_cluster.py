@@ -37,8 +37,7 @@ def dask_cluster():
 
 def _overrides(tmp_path: pathlib.Path, trace_path: str, cluster_overrides, checkpoint: bool):
     return [
-        "analyzer=dftracer",
-        f"analyzer/preset={PRESET}",
+        f"preset={PRESET}",
         f"analyzer.checkpoint={checkpoint}",
         f"analyzer.checkpoint_dir={tmp_path}/checkpoints",
         *cluster_overrides,
