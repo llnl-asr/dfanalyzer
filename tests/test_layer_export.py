@@ -38,6 +38,20 @@ def test_ai_preset_has_the_layers_of_the_diagnosis():
     assert rows["training"]["parent"] is None
 
 
+def test_posix_preset_splits_the_io_and_needs_no_run():
+    preset = resolve(extends="posix")
+    rows = {row["name"]: row for row in layer_rows(preset)}
+    assert list(rows) == ["reading", "writing", "flushing", "metadata"]
+    assert {row["role"] for row in rows.values()} == {"blocking"}
+    # Nothing changes in what the analyzer itself measures.
+    assert list(preset.measured_layers) == ["posix"]
+
+
+def test_a_run_needs_useful_work_to_compare_with():
+    with pytest.raises(ConfigError, match="one layer of role 'compute'; preset 'posix' has none"):
+        layer_rows(resolve(extends="posix", layers={"validation": {**VALIDATION, "role": "run"}}))
+
+
 def test_an_unmeasured_layer_is_only_exported():
     preset = resolve(extends="ai", layers={"validation": VALIDATION})
     assert set(preset.layers) - set(preset.measured_layers) == {"step", "validation"}
@@ -64,10 +78,10 @@ def test_command_writes_the_table_and_analyzes_nothing(tmp_path, monkeypatch, ca
 
 
 def test_command_says_why_a_preset_cannot_be_exported(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["dfanalyzer", str(tmp_path), "--preset", "posix", "--export-layers"])
+    monkeypatch.setattr("sys.argv", ["dfanalyzer", str(tmp_path), "--preset", "dlio", "--export-layers"])
     with pytest.raises(SystemExit):
         cli.main()
-    assert "one layer of role 'run'; preset 'posix' has none" in capsys.readouterr().err
+    assert "preset 'dlio' has no layers for the diagnosis" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

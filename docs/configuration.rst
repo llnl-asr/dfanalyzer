@@ -295,7 +295,8 @@ Layers for the diagnosis
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 DFDiagnoser ranks what costs a run its time, straight from the trace. It has a short list of layers for
-AI training. To diagnose with the layers of a preset instead, write them next to the traces first:
+AI training, and one for file I/O in any other program. To diagnose with the layers of a preset instead,
+write them next to the traces first:
 
 .. code-block:: bash
 
@@ -303,7 +304,8 @@ AI training. To diagnose with the layers of a preset instead, write them next to
    dfdiagnoser-bottlenecks path/to/traces
 
 The first command analyzes nothing. It writes ``path/to/traces/.dftracer/layers.pfw.gz``, with one row for
-each layer that has a ``role``. Of the packaged presets, only ``ai`` has them. These fields describe such a layer:
+each layer that has a ``role``. The packaged presets ``ai`` and
+``posix`` have them. These fields describe such a layer:
 
 .. list-table::
    :widths: 20 80
@@ -314,7 +316,8 @@ each layer that has a ``role``. Of the packaged presets, only ``ai`` has them. T
    * - ``role``
      - ``run`` for the part of the run to judge, ``step`` for one step of it, ``compute`` for the useful work,
        ``blocking`` for what stops the application, and ``background`` for work that only matters while the
-       layer above it is blocking. A preset needs one ``run`` and one ``compute`` layer.
+       layer above it is blocking. A preset needs one ``run`` and one ``compute`` layer, or neither, as in ``posix``:
+       then the part of the run that does I/O is judged.
    * - ``title``
      - What to call a problem in this layer.
    * - ``filter``

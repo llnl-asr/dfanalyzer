@@ -3,3 +3,35 @@ layers:
   posix:
     where: 'cat.str.contains("posix|stdio")'
     io: true
+  # What file I/O costs, for the diagnosis. The metrics of `posix` already split it the same way.
+  reading:
+    measured: false
+    role: blocking
+    title: Reading files
+    filter: >-
+      cat in ["POSIX", "STDIO"] and name in ["read", "pread", "pread64", "readv", "preadv", "preadv2", "fread"]
+    suggestion: Read less, or read ahead while the program computes.
+  writing:
+    measured: false
+    role: blocking
+    title: Writing files
+    filter: >-
+      cat in ["POSIX", "STDIO"] and name in ["write", "pwrite", "pwrite64", "writev", "pwritev", "pwritev2", "fwrite"]
+    suggestion: Write less, or write in the background.
+  flushing:
+    measured: false
+    role: blocking
+    title: Flushing files to disk
+    filter: 'cat in ["POSIX", "STDIO"] and name in ["fsync", "fdatasync", "sync", "syncfs", "msync", "fflush"]'
+    suggestion: Flush only what must survive a crash, and less often.
+  metadata:
+    measured: false
+    role: blocking
+    title: Opening, closing and looking up files
+    filter: >-
+      cat in ["POSIX", "STDIO"] and name in ["open", "open64", "openat", "openat64", "creat", "creat64",
+      "fopen", "fopen64", "close", "fclose", "lseek", "lseek64", "fseek", "ftell", "stat", "stat64", "lstat",
+      "fstat", "fstat64", "__xstat", "__xstat64", "__fxstat", "__fxstat64", "__lxstat", "__lxstat64", "statx",
+      "access", "opendir", "readdir", "readdir64", "closedir", "mkdir", "rmdir", "unlink", "unlinkat", "remove",
+      "rename", "ftruncate", "ftruncate64", "truncate"]
+    suggestion: Use fewer files, and keep them open.

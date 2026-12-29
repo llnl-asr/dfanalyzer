@@ -16,13 +16,19 @@ SCHEMA = "1"
 
 def layer_rows(preset: ResolvedPreset) -> List[Dict[str, Optional[str]]]:
     layers = {name: layer for name, layer in preset.layers.items() if layer.role is not None}
-    for role in ("run", "compute"):
-        found = [name for name, layer in layers.items() if layer.role == role]
-        if len(found) != 1:
-            has = f"has {len(found)} ({', '.join(found)})" if found else "has none"
-            raise ConfigError(
-                f"the layers can be exported with one layer of role {role!r}; preset {preset.name!r} {has}"
-            )
+    names = {role: [n for n, layer in layers.items() if layer.role == role] for role in ("run", "compute", "blocking")}
+    if not names["blocking"]:
+        raise ConfigError(
+            f"preset {preset.name!r} has no layers for the diagnosis: a layer needs a role, and one of them 'blocking'"
+        )
+    # Without a part of the run to judge, the diagnosis is about the I/O alone and knows no useful work.
+    if names["run"] or names["compute"]:
+        for role in ("run", "compute"):
+            if len(names[role]) != 1:
+                has = f"has {len(names[role])} ({', '.join(names[role])})" if names[role] else "has none"
+                raise ConfigError(
+                    f"the layers can be exported with one layer of role {role!r}; preset {preset.name!r} {has}"
+                )
 
     def parent(name: str) -> Optional[str]:
         above = preset.layers[name].parent
