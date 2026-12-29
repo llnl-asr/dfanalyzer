@@ -63,17 +63,17 @@ checked when you make it and when you set a field:
 Changes from the Hydra-based versions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Earlier versions used `Hydra <https://hydra.cc>`_ and took every parameter as ``key=value``.
-Those arguments still work, also ``analyzer/preset=ai``, ``+cluster.protocol=tcp``, ``output.file_path=``
-and ``output.run_db_path=``. These are different:
+Earlier versions used `Hydra <https://hydra.cc>`_. These are different now:
 
+- The command line needs a flag or ``--set`` for each parameter. An argument in the old form, such as
+  ``cluster=slurm`` or ``analyzer/preset=ai``, stops with a message that gives the new form.
+- ``preset`` replaces ``analyzer/preset``, ``output.path`` replaces ``output.file_path`` and
+  ``output.run_db_path``, and ``cluster.extra.protocol=tcp`` replaces ``+cluster.protocol=tcp``.
 - Presets are defined per layer. ``analyzer.preset.layer_defs.reader=...`` is now
-  ``preset.layers.reader.where=...``; see :ref:`custom-presets`. The old keys stop with a message that
-  names the new one. In Python, ``Preset(extends="ai")`` replaces ``AnalyzerPresetConfigAI()``.
+  ``preset.layers.reader.where=...``; see :ref:`custom-presets`. In Python, ``Preset(extends="ai")`` replaces ``AnalyzerPresetConfigAI()``.
 - ``run_dir`` replaces ``hydra.run.dir`` and ``hydra.runtime.output_dir``.
-  The old names still work, with a warning.
 - ``init_analyzer`` replaces ``init_with_hydra``, and ``config`` replaces ``hydra_config``.
-  The old names still work, with a warning.
+  The old names still work, with a warning, and ``init_with_hydra`` still takes the old parameter names.
   They give a ``Config`` and not an OmegaConf ``DictConfig``, so read it with attributes,
   as in ``dfa.config.preset``, and not with ``["analyzer"]``, ``.get()`` or ``OmegaConf``.
 - Other ``hydra.*`` keys, ``--multirun``, ``--config-dir`` and ``${...}`` interpolation are gone.

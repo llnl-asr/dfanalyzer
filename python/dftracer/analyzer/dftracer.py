@@ -1,17 +1,16 @@
+from __future__ import annotations
+
 import os
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 import structlog
-from dask.distributed import Client, get_client
 from dftracer.utils import DataFrame, Series, col
 from dftracer.utils.index import Indexer
-from dftracer.utils.dask import (
-    ProgressAggregator,
-    register_auto_thread_plugin,
-)
+from dftracer.utils.dask import ProgressAggregator
 
 from .analysis_utils import floor_divide
 from .analyzer import Analyzer, PartitionedRecords
+from .cluster import NullClient, active_client, is_dask_client
 from .frames.expr import query
 from .frames.view import aggregate_view
 from .traces.hlm import HLMConfig, hlm
@@ -40,6 +39,9 @@ from .constants import (
 )
 from .types import ReadTraceResult, ViewType
 from .utils.log_utils import current_progress, log_block
+
+if TYPE_CHECKING:
+    from distributed import Client
 
 logger = structlog.get_logger()
 
@@ -115,7 +117,7 @@ class DFTracerAnalyzer(Analyzer):
         """The client to build the index on, or None to build it in this process."""
         client = getattr(self, "dask_client", None)
         client = getattr(client, "_impl", client)
-        return client if isinstance(client, Client) else None
+        return client if is_dask_client(client) else None
 
     def analyze_trace(self, trace_path, *args, **kwargs):
         """Transparent indexing: ensure the dftracer index exists, then analyze."""
@@ -202,8 +204,6 @@ class DFTracerAnalyzer(Analyzer):
         """In-process read: the same View-based path as read_trace, driven by a
         NullClient so the scan runs in this process instead of on cluster workers.
         One read path keeps the schema identical to the distributed read."""
-        from .cluster import NullClient
-
         return self.read_trace(trace_path, extra_columns, extra_columns_fn, group_by_file, client=NullClient())
 
     def read_trace(
@@ -230,7 +230,10 @@ class DFTracerAnalyzer(Analyzer):
         """
         with log_block("distributed_setup"):
             time_interval_ms = self.time_granularity * 1000.0
-            register_auto_thread_plugin()
+            if active_client() is not None:
+                from dftracer.utils.dask import register_auto_thread_plugin
+
+                register_auto_thread_plugin()
 
             trace_index = TraceIndex.resolve(trace_path, self.trace_groups)
             if trace_index.is_empty:
@@ -267,13 +270,7 @@ class DFTracerAnalyzer(Analyzer):
             # against the client interface, so it runs unchanged either way -- with
             # NullClient there is exactly one "worker", this process, and `submit`
             # executes inline.
-            dask_client = client or getattr(self, "dask_client", None)
-            if dask_client is None:
-                try:
-                    dask_client = get_client()
-                except ValueError:
-                    dask_client = None
-
+            dask_client = client or getattr(self, "dask_client", None) or active_client()
             if dask_client is None:
                 return self.read_trace_local(trace_path, group_by_file=group_by_file)
 

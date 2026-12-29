@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from dftracer.utils.dask import DaskTraceViewer, DistributedIndexResult, distributed_index, register_auto_thread_plugin
+from dftracer.utils.dask import DaskTraceViewer, DistributedIndexResult, distributed_index
 from dftracer.utils.index import AggregationConfig, Indexer
 from dftracer.utils.trace import discover_trace_files
 
@@ -103,18 +103,6 @@ def aggregation_config(time_interval_ms: float | str, group_by_file: bool = True
     )
 
 
-def active_client() -> Client | None:
-    """The active Dask client, or None when ``dask.distributed`` is missing or no client is active."""
-    try:
-        from dask.distributed import get_client
-    except ImportError:
-        return None
-    try:
-        return get_client()
-    except ValueError:
-        return None
-
-
 def build_index_distributed(
     files: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     index_dir: str = "",
@@ -127,6 +115,8 @@ def build_index_distributed(
     `progress` is called with ``(files_done, total_files, phase)``.
     """
     if client is not None:
+        from dftracer.utils.dask import register_auto_thread_plugin
+
         register_auto_thread_plugin()
     return distributed_index(
         files,
@@ -181,12 +171,15 @@ class TraceIndex:
         """
         if self.is_empty:
             return
+        files = self.files if isinstance(self.files, str) else list(self.files)
+        aggregation = aggregation_config(time_interval_ms, group_by_file)
+        # The distributed build also finishes the merge of one that was interrupted, which leaves this file.
+        if client is None and not os.path.exists(os.path.join(self.index_dir, "shards.json")):
+            with Indexer(files, index_dir=self.index_dir, aggregation_config=aggregation) as indexer:
+                indexer.ensure()
+            return
         build_index_distributed(
-            self.files if isinstance(self.files, str) else list(self.files),
-            index_dir=self.index_dir,
-            client=client,
-            aggregation=aggregation_config(time_interval_ms, group_by_file),
-            progress=progress,
+            files, index_dir=self.index_dir, client=client, aggregation=aggregation, progress=progress
         )
 
 

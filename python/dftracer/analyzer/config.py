@@ -2,14 +2,12 @@
 
 import copy
 import logging
-import re
 import time
-import warnings
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt
 from typing import Annotated, Any, Dict, Iterable, List, Literal, Mapping, Optional, Tuple, Union
 
 from .constants import COL_TIME_RANGE
-from .overrides import ConfigError, ConfigModel, Document, Untyped, parse_setting, set_value, validate
+from .overrides import ConfigModel, Document, Untyped, parse_setting, set_value, validate
 from .presets import DETECT, Preset
 from .utils.env_utils import get_bool_env_var, get_int_env_var
 
@@ -266,9 +264,7 @@ def load_config(
         else:
             config[key] = value
 
-    settings = list(settings)
-    pairs = [translate_old_setting(s) if isinstance(s, str) else s for s in settings]
-    _warn_about_hydra(settings)
+    pairs = [parse_setting(s) if isinstance(s, str) else s for s in settings]
     for key, value in sorted(pairs, key=lambda pair: pair[0] not in _SHORTHANDS):
         value = _section(key, value)
         if key in _SHORTHANDS and isinstance(value, dict):
@@ -277,58 +273,6 @@ def load_config(
                 continue
         set_value(config, key, value)
     return validate(Config, config)
-
-
-# Keys of the versions that used Hydra.
-_HYDRA_RUN_DIR_KEYS = ("hydra.run.dir", "hydra.runtime.output_dir")
-_RENAMED = {
-    **dict.fromkeys(_HYDRA_RUN_DIR_KEYS, "run_dir"),
-    "analyzer/preset": "preset",
-    "output.file_path": "output.path",
-    "output.run_db_path": "output.path",
-}
-_OLD_PRESET_KEYS = {
-    "async_layers": "preset.layers.<layer>.is_async",
-    "auto_layers_by_category": "preset.discover_layers",
-    "derived_metrics": "preset.layers.<layer>.metrics",
-    "layer_defs": "preset.layers.<layer>.where",
-    "layer_deps": "preset.layers.<layer>.parent",
-    "size_derived_metrics": "preset.layers.<layer>.size_metrics",
-    "size_layers": "preset.layers.<layer>.sizes",
-}
-
-
-def translate_old_setting(text: str) -> Tuple[str, Any]:
-    """Parse a setting, also one in the form that Hydra took: `+key=value`, `~key` or an old key."""
-    body = text.lstrip("+~")
-    key, _, value = body.partition("=")
-    if text.startswith("~"):
-        body, value = f"{key}=null", "null"
-    if key in _RENAMED:
-        body = f"{_RENAMED[key]}={value}"
-    elif key.startswith(("hydra.", "hydra/")):
-        raise ConfigError(f"{text!r}: dfanalyzer no longer uses Hydra; the run directory is set with run_dir=")
-    elif key.startswith("analyzer.preset."):
-        field = key.split(".")[2]
-        if field in _OLD_PRESET_KEYS:
-            raise ConfigError(f"{text!r}: presets are now defined per layer; use {_OLD_PRESET_KEYS[field]}")
-        body = body[len("analyzer.") :]
-    elif text.startswith("+") and re.fullmatch(r"cluster\.\w+", key) and not _is_cluster_field(key[len("cluster.") :]):
-        body = f"cluster.extra.{body[len('cluster.') :]}"
-    return parse_setting(body)
-
-
-def _is_cluster_field(name: str) -> bool:
-    return any(name in model.model_fields for model in (AutoClusterConfig, ExternalClusterConfig, LSFClusterConfig))
-
-
-def _warn_about_hydra(settings: Iterable[Setting]) -> None:
-    given = {s.lstrip("+").partition("=")[::2] for s in settings if isinstance(s, str)}
-    run_dirs = {value for key, value in given if key in _HYDRA_RUN_DIR_KEYS}
-    if len(run_dirs) > 1:
-        raise ConfigError(f"{' and '.join(_HYDRA_RUN_DIR_KEYS)} differ; set one directory with run_dir=")
-    if run_dirs:
-        warnings.warn(f"{', '.join(_HYDRA_RUN_DIR_KEYS)} are deprecated, use run_dir=", FutureWarning, stacklevel=3)
 
 
 def config_document(config: Config) -> Document:

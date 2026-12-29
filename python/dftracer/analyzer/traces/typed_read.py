@@ -418,7 +418,9 @@ def submit_typed_read(run: TraceRun, settings: ReadSettings) -> list[Future[Work
         bucket_us=bucket_us,
         drop_file_patterns=settings.drop_file_patterns,
     )
-    return view.index_record_futures(to_frames, "Reading traces", native=True)
+    # Only Dask workers publish progress. Asking for it in process would load `distributed` for nothing.
+    progress = "Reading traces" if getattr(run.client, "is_distributed", True) else None
+    return view.index_record_futures(to_frames, progress, native=True)
 
 
 def _frames_nbytes(results: list[WorkerFrames]) -> int:

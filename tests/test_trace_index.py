@@ -1,6 +1,7 @@
 """`TraceIndex.resolve` reads only the file system; `ensure` builds the index."""
 
 import os
+import pathlib
 
 import pandas as pd
 import pytest
@@ -43,6 +44,19 @@ def test_ensure_builds_the_index(trace_copy):
     index = TraceIndex.resolve(trace_path, None)
     index.ensure(time_interval_ms=5000.0)
     assert os.path.isdir(index.index_dir)
+
+
+def test_index_in_process_finishes_an_interrupted_merge(tmp_path, trace_copy, monkeypatch):
+    """Only the distributed build merges the shards that `shards.json` names."""
+    calls = []
+    target = "dftracer.analyzer.traces.index.build_index_distributed"
+    monkeypatch.setattr(target, lambda *args, **kwargs: calls.append(kwargs["client"]))
+    index = TraceIndex.resolve(trace_copy("dftracer-posix"), None)
+    index.ensure(time_interval_ms=1000.0)
+    assert calls == []
+    pathlib.Path(index.index_dir, "shards.json").write_text("{}")
+    index.ensure(time_interval_ms=1000.0)
+    assert calls == [None]
 
 
 def test_trace_files_lists_only_what_the_indexer_reads(tmp_path):

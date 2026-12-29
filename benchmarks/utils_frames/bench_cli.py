@@ -1,6 +1,6 @@
 """Time and peak memory of one end-to-end CLI analysis, for one checkout.
 
-usage: python bench_cli.py CHECKOUT TRACE_DIR PRESET RUNS [OVERRIDE ...]
+usage: python bench_cli.py CHECKOUT TRACE_DIR PRESET RUNS [ARGUMENT ...]
 
 Each run analyzes a fresh copy of TRACE_DIR (its index is rebuilt) in its own
 process, with `PYTHONPATH=CHECKOUT/python`. The peak is the child's max RSS
@@ -17,7 +17,7 @@ import tempfile
 import time
 
 
-def _run(checkout: str, trace_dir: str, preset: str, overrides: list[str]) -> tuple[float, float]:
+def _run(checkout: str, trace_dir: str, preset: str, args: list[str]) -> tuple[float, float]:
     with tempfile.TemporaryDirectory() as work:
         trace = os.path.join(work, os.path.basename(trace_dir.rstrip("/")))
         shutil.copytree(trace_dir, trace, ignore=shutil.ignore_patterns(".dftindex"))
@@ -25,12 +25,12 @@ def _run(checkout: str, trace_dir: str, preset: str, overrides: list[str]) -> tu
             sys.executable,
             "-m",
             "dftracer.analyzer",
-            "cluster=none",
-            f"preset={preset}",
-            "analyzer.checkpoint=False",
-            f"trace_path={trace}",
-            f"run_dir={work}/out",
-            *overrides,
+            trace,
+            f"--preset={preset}",
+            f"--run-dir={work}/out",
+            "--cluster=none",
+            "--set=analyzer.checkpoint=false",
+            *args,
         ]
         env = {**os.environ, "PYTHONPATH": os.path.join(checkout, "python")}
         start = time.perf_counter()
@@ -45,8 +45,8 @@ def _run(checkout: str, trace_dir: str, preset: str, overrides: list[str]) -> tu
 
 
 def main() -> None:
-    checkout, trace_dir, preset, runs, *overrides = sys.argv[1:]
-    samples = [_run(checkout, trace_dir, preset, overrides) for _ in range(int(runs))]
+    checkout, trace_dir, preset, runs, *args = sys.argv[1:]
+    samples = [_run(checkout, trace_dir, preset, args) for _ in range(int(runs))]
     times = [t for t, _ in samples]
     peaks = [p for _, p in samples]
     print(

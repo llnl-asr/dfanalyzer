@@ -167,18 +167,18 @@ def write_flavor_trace(trace_dir, flavor, repeat=4):
     return str(trace_dir)
 
 
-def run_cli(trace_path, run_dir, *overrides):
+def run_cli(trace_path, run_dir, *args):
     run_dir.mkdir(parents=True, exist_ok=True)
     return subprocess.run(
         [
             sys.executable,
             "-m",
             "dftracer.analyzer",
-            f"trace_path={trace_path}",
-            "cluster=none",
-            "analyzer.checkpoint=False",
-            f"run_dir={run_dir}",
-            *overrides,
+            trace_path,
+            "--cluster=none",
+            "--set=analyzer.checkpoint=false",
+            f"--run-dir={run_dir}",
+            *args,
         ],
         cwd=run_dir,
         capture_output=True,
@@ -208,7 +208,7 @@ def test_cli_picks_preset_from_trace(tmp_path, flavor):
 
 def test_cli_explicit_preset_skips_detection(tmp_path):
     trace = write_flavor_trace(tmp_path / "trace", "dlio")
-    result = run_cli(trace, tmp_path / "run", "preset=posix")
+    result = run_cli(trace, tmp_path / "run", "--preset=posix")
     assert result.returncode == 0, result.stderr[-2000:]
     assert detected_presets(tmp_path / "run") == []
 
@@ -220,11 +220,11 @@ def test_cli_library_logs_are_off_unless_asked(tmp_path):
     assert quiet.stderr.strip() == ""
     assert "Time Period Summary" in quiet.stdout
 
-    loud = run_cli(write_flavor_trace(tmp_path / "trace2", "posix"), tmp_path / "loud", "log_level=info")
+    loud = run_cli(write_flavor_trace(tmp_path / "trace2", "posix"), tmp_path / "loud", "--log-level=info")
     assert loud.returncode == 0, loud.stderr[-2000:]
     assert "INFO" in loud.stderr
 
-    debug = run_cli(write_flavor_trace(tmp_path / "trace3", "posix"), tmp_path / "debug", "debug=true")
+    debug = run_cli(write_flavor_trace(tmp_path / "trace3", "posix"), tmp_path / "debug", "--debug")
     assert debug.returncode == 0, debug.stderr[-2000:]
     assert len(debug.stderr.splitlines()) > len(loud.stderr.splitlines())
 

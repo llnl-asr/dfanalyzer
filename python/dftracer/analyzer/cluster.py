@@ -1,17 +1,42 @@
+"""Where the work runs: in this process or on a Dask cluster.
+
+Dask is loaded only when a cluster is started or connected to, as that takes most of a second.
+"""
+
+from __future__ import annotations
+
 import asyncio
 import os
 import socket
 import structlog
-from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
+import sys
 from dataclasses import dataclass
-from distributed import Client, LocalCluster
-from dftracer.utils.dask import register_auto_thread_plugin
-from typing import Callable, Dict, Optional, Union
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 from .config import CLUSTER_RESTART_TIMEOUT_SECONDS, ClusterConfig
 
+if TYPE_CHECKING:
+    from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
+    from distributed import Client, LocalCluster
+
 
 logger = structlog.get_logger()
+
+
+def active_client() -> Client | None:
+    """The active Dask client, or None. There can only be one when `distributed` is loaded already."""
+    distributed = sys.modules.get("distributed")
+    if distributed is None:
+        return None
+    try:
+        return distributed.get_client()
+    except ValueError:
+        return None
+
+
+def is_dask_client(client: object) -> bool:
+    distributed = sys.modules.get("distributed")
+    return distributed is not None and isinstance(client, distributed.Client)
 
 
 @dataclass
@@ -28,6 +53,8 @@ def connect_external(cluster: ExternalCluster) -> Client:
     `CLUSTER_RESTART_TIMEOUT_SECONDS`. Without this check an empty cluster is
     accepted and the first submitted task waits forever.
     """
+    from distributed import Client
+
     client = Client(cluster.scheduler_address)
     if cluster.restart_on_connect:
         client.restart(timeout=CLUSTER_RESTART_TIMEOUT_SECONDS)
@@ -59,6 +86,8 @@ class AutoCluster:
     local_directory: Optional[str] = None
 
     def build_cluster(self) -> LocalCluster:
+        from distributed import LocalCluster
+
         kwargs = {
             "host": self.host,
             "memory_limit": self.memory_limit,
@@ -278,6 +307,9 @@ class AutoClient:
     def promote(self):
         """Start a real cluster and route everything to it from here on."""
         if self._cluster is None:
+            from dftracer.utils.dask import register_auto_thread_plugin
+            from distributed import Client
+
             self._cluster = self._spec.build_cluster()
             self._impl = Client(self._cluster)
             register_auto_thread_plugin()
@@ -304,21 +336,28 @@ def gather_within_budget(client, submit, on_disk_bytes, nbytes) -> list:
     return client.gather(submit())
 
 
-ClusterType = Union[AutoCluster, ExternalCluster, InProcessCluster, LocalCluster, LSFCluster, PBSCluster, SLURMCluster]
+if TYPE_CHECKING:
+    ClientType = Union[AutoClient, NullClient, Client]
+    ClusterType = Union[
+        AutoCluster, ExternalCluster, InProcessCluster, LocalCluster, LSFCluster, PBSCluster, SLURMCluster
+    ]
 
 
-ClientType = Union[AutoClient, NullClient, Client]
+def cluster_class(kind: str) -> Callable[..., ClusterType]:
+    """What a cluster config of this `kind` starts, or the marker for one that is not started here."""
+    if kind == "auto":
+        return AutoCluster
+    if kind == "external":
+        return ExternalCluster
+    if kind == "none":
+        return InProcessCluster
+    if kind == "local":
+        from distributed import LocalCluster
 
-# `kind` of a cluster config -> what it starts, or the marker for one that is not started here.
-CLUSTER_CLASSES: Dict[str, Callable[..., ClusterType]] = {
-    "auto": AutoCluster,
-    "external": ExternalCluster,
-    "none": InProcessCluster,
-    "local": LocalCluster,
-    "lsf": LSFCluster,
-    "pbs": PBSCluster,
-    "slurm": SLURMCluster,
-}
+        return LocalCluster
+    from dask_jobqueue import LSFCluster, PBSCluster, SLURMCluster
+
+    return {"lsf": LSFCluster, "pbs": PBSCluster, "slurm": SLURMCluster}[kind]
 
 
 def default_local_directory() -> str:
@@ -335,7 +374,7 @@ def build_cluster(config: ClusterConfig) -> ClusterType:
     if "scheduler_options" in kwargs and kwargs["scheduler_options"]["host"] is None:
         kwargs["scheduler_options"]["host"] = socket.gethostname()
     kwargs.update(getattr(config, "extra", {}))
-    return CLUSTER_CLASSES[config.kind](**kwargs)
+    return cluster_class(config.kind)(**kwargs)
 
 
 def connect_cluster(cluster: ClusterType) -> ClientType:
@@ -346,4 +385,6 @@ def connect_cluster(cluster: ClusterType) -> ClientType:
         return NullClient()
     if isinstance(cluster, ExternalCluster):
         return connect_external(cluster)
+    from distributed import Client
+
     return Client(cluster)

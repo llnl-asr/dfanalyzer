@@ -1,14 +1,11 @@
 """How files, flags and `key=value` settings make a checked `Config`."""
 
-import subprocess
-import sys
-
 import pytest
 from dftracer.analyzer import build_analyzer, init_analyzer, init_with_hydra
 from dftracer.analyzer import cluster as cluster_module
 from dftracer.analyzer import config as config_module
 from dftracer.analyzer import output as output_module
-from dftracer.analyzer.cli import OUTPUT_FORMATS, STARTED_CLUSTERS, format_config
+from dftracer.analyzer.cli import CLUSTERS, OUTPUT_FORMATS, STARTED_CLUSTERS, format_config
 from dftracer.analyzer.config import (
     AnalyzerConfig,
     Config,
@@ -18,6 +15,7 @@ from dftracer.analyzer.config import (
     config_document,
     load_config,
 )
+from dftracer.analyzer.hydra_compat import translate_overrides
 from dftracer.analyzer.overrides import ConfigError
 from dftracer.analyzer.presets import Preset
 from dftracer.analyzer.utils.yaml_utils import load_yaml
@@ -87,7 +85,7 @@ def test_value_is_converted_to_the_field_type(setting, expected):
         ("debug", "expected key=value"),
         ("clusters/x=1", "expected key=value"),
         ("trace_path=${oc.env:HOME}", "let the shell expand"),
-        ("hydra.job.name=x", "no longer uses Hydra"),
+        ("hydra.job.name=x", "unknown key 'hydra'"),
     ],
 )
 def test_bad_setting_is_refused_by_name(setting, message):
@@ -132,44 +130,44 @@ def test_saved_config_gives_the_same_config_again(tmp_path):
     [
         ("analyzer/preset=ai", "preset=ai"),
         ("+debug=true", "debug=true"),
+        ("hydra.run.dir=/r", "run_dir=/r"),
         ("output.file_path=/o", "output.path=/o"),
         ("+cluster.protocol=tcp", "cluster.extra.protocol=tcp"),
         ("+cluster.n_workers=2", "cluster.n_workers=2"),
         ("~cluster.host", "cluster.host=null"),
         ("analyzer.preset.discover_layers=true", "preset.discover_layers=true"),
+        ("cluster=slurm", "cluster=slurm"),
     ],
 )
-def test_old_settings_still_work(old, new):
-    base = ["output=json", "cluster=local", "run_dir=/r"]
-    assert load_config([*base, old]) == load_config([*base, new])
+def test_hydra_override_is_translated(old, new):
+    assert translate_overrides([old]) == [new]
 
 
 @pytest.mark.parametrize(
-    "setting, use",
+    "overrides, message",
     [
-        ("analyzer.preset.layer_defs.app=null", "preset.layers.<layer>.where"),
-        ("+analyzer.preset.derived_metrics.posix.x=y", "preset.layers.<layer>.metrics"),
-        ("~analyzer.preset.layer_deps.reader", "preset.layers.<layer>.parent"),
+        (["analyzer.preset.layer_defs.app=null"], "use preset.layers.<layer>.where"),
+        (["+analyzer.preset.derived_metrics.posix.x=y"], "use preset.layers.<layer>.metrics"),
+        (["~analyzer.preset.layer_deps.reader"], "use preset.layers.<layer>.parent"),
+        (["hydra.job.name=x"], "no longer uses Hydra"),
+        (["hydra.run.dir=/r", "hydra.runtime.output_dir=/s"], "differ"),
     ],
 )
-def test_old_preset_maps_name_the_new_setting(setting, use):
-    with pytest.raises(ConfigError) as error:
-        load_config([setting])
-    assert use in str(error.value)
+def test_hydra_override_without_a_translation_is_refused(overrides, message):
+    with pytest.raises(ConfigError, match=message):
+        translate_overrides(overrides)
 
 
-def test_hydra_run_directory_keys_still_work():
-    with pytest.warns(FutureWarning, match="use run_dir="):
-        config = load_config(["hydra.run.dir=/r", "hydra.runtime.output_dir=/r"])
-    assert config.run_dir == "/r"
-    with pytest.raises(ConfigError, match="differ"):
-        load_config(["hydra.run.dir=/r", "hydra.runtime.output_dir=/s"])
+@pytest.mark.parametrize("override", ["analyzer/preset=ai", "+debug=true", "~cluster.host", "output.file_path=/o"])
+def test_settings_do_not_take_hydra_overrides(override):
+    with pytest.raises(ConfigError):
+        load_config(["output=json", override])
 
 
 def test_undeclared_cluster_arguments_reach_the_cluster_class(monkeypatch):
     extra = [f"cluster.extra.{pair}" for pair in ("protocol=tcp", "a=1", "b=[1.5,true,null,x]")]
     config = load_config(["cluster=local", *extra])
-    monkeypatch.setitem(cluster_module.CLUSTER_CLASSES, "local", dict)
+    monkeypatch.setattr(cluster_module, "cluster_class", lambda kind: dict)
     kwargs = cluster_module.build_cluster(config.cluster)
     assert (kwargs["protocol"], kwargs["a"], kwargs["b"]) == ("tcp", 1, [1.5, True, None, "x"])
     assert not {"extra", "kind"} & set(kwargs)
@@ -177,7 +175,7 @@ def test_undeclared_cluster_arguments_reach_the_cluster_class(monkeypatch):
 
 def test_job_queue_arguments_are_plain_containers(monkeypatch):
     settings = ["cluster=slurm", 'cluster.job_extra_directives=["--account=x"]']
-    monkeypatch.setitem(cluster_module.CLUSTER_CLASSES, "slurm", dict)
+    monkeypatch.setattr(cluster_module, "cluster_class", lambda kind: dict)
     monkeypatch.setattr(cluster_module.socket, "gethostname", lambda: "here")
     kwargs = cluster_module.build_cluster(load_config([*settings, "cluster.scheduler_options.host=h"]).cluster)
     assert kwargs["job_extra_directives"] == ["--account=x"]
@@ -186,7 +184,7 @@ def test_job_queue_arguments_are_plain_containers(monkeypatch):
 
 
 def test_local_directory_follows_the_environment(monkeypatch):
-    monkeypatch.setitem(cluster_module.CLUSTER_CLASSES, "local", dict)
+    monkeypatch.setattr(cluster_module, "cluster_class", lambda kind: dict)
     monkeypatch.setenv("USER", "me")
     monkeypatch.setenv("TMPDIR", "/t")
     monkeypatch.delenv("DFTRACER_DASK_LOCAL_DIR", raising=False)
@@ -202,7 +200,8 @@ def test_every_choice_can_be_loaded_and_built():
     def kinds(union):
         return {m.model_fields["kind"].default for m in union.__args__[0].__args__}
 
-    assert kinds(config_module.ClusterConfig) == set(cluster_module.CLUSTER_CLASSES)
+    assert kinds(config_module.ClusterConfig) == set(CLUSTERS)
+    assert all(callable(cluster_module.cluster_class(kind)) for kind in CLUSTERS)
     assert set(STARTED_CLUSTERS) == kinds(config_module.ClusterConfig) - {"auto", "external", "none"}
     assert kinds(config_module.OutputConfig) == set(OUTPUT_FORMATS)
     for kind in OUTPUT_FORMATS:
@@ -258,9 +257,10 @@ def test_init_takes_a_config_object_and_leaves_it_unchanged(tmp_path):
 
 def test_old_python_names_still_work(tmp_path):
     with pytest.warns(FutureWarning, match="use init_analyzer"):
-        dfa = init_with_hydra(hydra_overrides=["cluster=none", f"run_dir={tmp_path}"])
+        dfa = init_with_hydra(["cluster=none", "analyzer/preset=dlio", f"hydra.run.dir={tmp_path}"])
     with pytest.warns(FutureWarning, match="use config"):
         assert dfa.hydra_config is dfa.config
+    assert (dfa.config.preset.name, dfa.config.run_dir) == ("dlio", str(tmp_path))
     dfa.shutdown()
 
 
@@ -278,12 +278,3 @@ def test_yaml_reads_exponents_and_refuses_duplicate_keys(tmp_path):
     path.write_text("a: 1\na: 2\n")
     with pytest.raises(Exception, match="duplicate key a"):
         load_yaml(str(path))
-
-
-def test_hydra_is_not_imported():
-    code = (
-        "import sys, dftracer.analyzer.cli; "
-        "print([m for m in sys.modules if m.split('.')[0] in ('hydra', 'omegaconf', 'antlr4')])"
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert result.stdout.strip() == "[]"

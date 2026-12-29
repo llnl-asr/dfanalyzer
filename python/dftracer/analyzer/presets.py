@@ -5,17 +5,14 @@ their file name, any other one by its path. A preset can extend another and give
 """
 
 import re
-import structlog
 import tokenize
 from pathlib import Path
 from pydantic import field_validator, model_validator
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from .frames.expr import check_expression
+from .frames.expr_syntax import check_expression
 from .overrides import ConfigError, ConfigModel, unknown, validate
 from .utils.yaml_utils import load_yaml
-
-logger = structlog.get_logger()
 
 PRESET_DIR = Path(__file__).resolve().parent / "configs" / "presets"
 # Extending this name means extending the packaged preset that fits the trace.
@@ -227,6 +224,7 @@ def classify_categories(categories: Iterable[str]) -> str:
 
 def detect_preset(trace_path: str, trace_groups: Optional[List[str]] = None) -> str:
     """The packaged preset that fits the `cat` values of the trace, read from its index."""
+    import structlog
     from dftracer.utils.trace import TraceViewer
 
     from .traces.index import TraceIndex
@@ -238,5 +236,5 @@ def detect_preset(trace_path: str, trace_groups: Optional[List[str]] = None) -> 
     viewer = TraceViewer(files, index_dir=index.index_dir)
     categories = [str(c) for c in viewer.unique("cat").collect()["cat"].dropna().to_list()]
     name = classify_categories(categories)
-    logger.info("Detected analyzer preset", preset=name, categories=sorted(set(categories)))
+    structlog.get_logger().info("Detected analyzer preset", preset=name, categories=sorted(set(categories)))
     return name

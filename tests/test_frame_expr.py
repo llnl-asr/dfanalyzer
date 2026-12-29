@@ -249,7 +249,7 @@ def test_string_comparisons_treat_a_missing_value_as_unequal_like_pandas():
 
 
 def test_expression_names_lists_the_columns_an_expression_reads():
-    from dftracer.analyzer.frames.expr import expression_names
+    from dftracer.analyzer.frames.expr_syntax import expression_names
 
     assert expression_names('cat == "posix" & io_cat.isin([1, 2]) & x == @x') == {"cat", "io_cat", "x"}
     assert expression_names("y = a + b") == {"a", "b"}

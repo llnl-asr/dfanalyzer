@@ -2,28 +2,29 @@
 
 import argparse
 import os
+import shlex
 import signal
 import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import __version__, init_analyzer
-from .cluster import CLUSTER_CLASSES, build_cluster
+from . import __version__
 from .config import (
     Config,
     ConsoleOutputConfig,
     CSVOutputConfig,
+    Setting,
     config_document,
     load_config,
-    translate_old_setting,
 )
+from .hydra_compat import translate_override
 from .overrides import ConfigError, parse_setting
 from .presets import DETECT, Preset, preset_names, resolve_preset
-from .utils.log_utils import console_block
 from .utils.yaml_utils import load_yaml
 
 OUTPUT_FORMATS = ("console", "json", "csv", "sqlite", "file")
 STARTED_CLUSTERS = ("local", "lsf", "pbs", "slurm")
+CLUSTERS = ("auto", "none", *STARTED_CLUSTERS, "external")
 
 
 def format_config(config: Config) -> str:
@@ -53,11 +54,11 @@ def _parser(prog: str, description: str, clusters: Tuple[str, ...]) -> argparse.
     return parser
 
 
-def _load(args: argparse.Namespace, flags: Dict[str, Optional[str]], old: List[str], default_cluster: str) -> Config:
+def _load(args: argparse.Namespace, flags: Dict[str, Optional[str]], default_cluster: str) -> Config:
     """The config of the `--config` file, then of the arguments."""
     given = {key: parse_setting(f"{key}={value}")[1] for key, value in flags.items() if value is not None}
-    settings: List[Any] = [*old, *args.settings]
-    for key, value in map(translate_old_setting, settings):
+    settings: List[Setting] = [parse_setting(s) for s in args.settings]
+    for key, value in settings:
         if key in given and given[key] != value:
             raise ConfigError(f"{key} is given twice, as {given[key]!r} and {value!r}")
     document = None
@@ -79,13 +80,20 @@ def _load(args: argparse.Namespace, flags: Dict[str, Optional[str]], old: List[s
     return config
 
 
-def _split_positionals(values: List[str]) -> Tuple[Optional[str], List[str]]:
-    """The trace path, and the `key=value` arguments of older versions."""
+def _refuse_bare_settings(values: List[str]) -> None:
+    """Older versions took `key=value` without a flag. Say how to write it now."""
     old = [v for v in values if v.startswith("~") or ("=" in v and not os.path.exists(v))]
-    paths = [v for v in values if v not in old]
+    if old:
+        settings = [translate_override(v) for v in old]
+        now = " ".join(f"--set {shlex.quote(s)}" for s in settings)
+        raise ConfigError(f"{' '.join(old)}: settings need --set, as in {now}")
+
+
+def _trace_path(paths: List[str]) -> Optional[str]:
+    _refuse_bare_settings(paths)
     if len(paths) > 1:
         raise ConfigError(f"expected one trace folder, got {len(paths)}: {' '.join(paths)}")
-    return (paths[0] if paths else None), old
+    return paths[0] if paths else None
 
 
 def _print_config(config: Config) -> None:
@@ -95,7 +103,7 @@ def _print_config(config: Config) -> None:
 
 
 def main() -> None:
-    parser = _parser("dfanalyzer", "Analyze the I/O of a DFTracer trace.", tuple(CLUSTER_CLASSES))
+    parser = _parser("dfanalyzer", "Analyze the I/O of a DFTracer trace.", CLUSTERS)
     parser.add_argument("paths", nargs="*", metavar="PATH", help="folder of trace files (.pfw, .pfw.gz)")
     parser.add_argument(
         "--preset",
@@ -114,9 +122,8 @@ def main() -> None:
     parser.epilog = f"settings and their defaults, for --set and --config:\n{defaults}"
     args = parser.parse_intermixed_args()
     try:
-        path, old = _split_positionals(args.paths)
         flags = {
-            "trace_path": path,
+            "trace_path": _trace_path(args.paths),
             "preset": args.preset,
             "cluster": args.cluster,
             "output": args.format,
@@ -128,7 +135,7 @@ def main() -> None:
             "debug": "true" if args.debug else None,
             "verbose": "true" if args.verbose else None,
         }
-        config = _load(args, flags, old, default_cluster="auto")
+        config = _load(args, flags, default_cluster="auto")
         if args.print_config:
             _print_config(config)
             return
@@ -138,6 +145,10 @@ def main() -> None:
             resolve_preset(config.preset)  # report a bad preset before a cluster is started
     except ConfigError as e:
         parser.error(str(e))
+
+    # Loaded here so that --help and a wrong argument do not wait for it.
+    from .instance import init_analyzer
+    from .utils.log_utils import console_block
 
     dfa = init_analyzer(config, block=console_block)
     # Kept next to the log and the checkpoints, to tell later what they were made with.
@@ -162,10 +173,11 @@ def cluster_main() -> None:
         "Start a Dask cluster and print its address, for dfanalyzer --cluster external.",
         STARTED_CLUSTERS,
     )
-    parser.add_argument("old_settings", nargs="*", help=argparse.SUPPRESS)
+    parser.add_argument("bare", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_intermixed_args()
     try:
-        config = _load(args, {"cluster": args.cluster}, args.old_settings, default_cluster="local")
+        _refuse_bare_settings(args.bare)
+        config = _load(args, {"cluster": args.cluster}, default_cluster="local")
         if config.cluster.kind not in STARTED_CLUSTERS:
             raise ConfigError(
                 f"--cluster {config.cluster.kind} has no scheduler to serve; choose {', '.join(STARTED_CLUSTERS)}"
@@ -175,6 +187,8 @@ def cluster_main() -> None:
     if args.print_config:
         _print_config(config)
         return
+
+    from .cluster import build_cluster
 
     cluster: Any = build_cluster(config.cluster)
     print(cluster.scheduler.address, flush=True)

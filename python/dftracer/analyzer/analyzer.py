@@ -7,7 +7,6 @@ import math
 import os
 import re
 import structlog
-from dask.distributed import get_client
 from dftracer.utils import DataFrame, Series
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -20,7 +19,7 @@ from .analysis_utils import (
     split_duration_records_vectorized,
 )
 from .checkpoint_table import FORMAT_TAG, read_table, write_table
-from .cluster import AutoClient, NullClient
+from .cluster import AutoClient, NullClient, active_client
 from .config import CHECKPOINT_VIEWS, FactsConfig
 from .facts.engine import FactPipeline
 from .constants import (
@@ -171,15 +170,11 @@ class Analyzer(abc.ABC):
     def _resolve_client():
         """The client to submit work through.
 
-        Normally the one the caller connected, found via `get_client()`. Under
-        `cluster=none` there is no ambient client and `get_client()` raises, so
-        fall back to a `NullClient` that runs the same calls in this process.
+        Normally the one the caller connected. Under `cluster=none` there is no
+        ambient client, so fall back to a `NullClient` that runs the same calls in this process.
         Constructing a second one is harmless -- it holds no state.
         """
-        try:
-            return get_client()
-        except ValueError:
-            return NullClient()
+        return active_client() or NullClient()
 
     def use_client(self, client) -> None:
         """Adopt the client the caller set up.

@@ -21,7 +21,7 @@ import weakref
 
 import pytest
 from dask.distributed import Client, LocalCluster
-from dftracer.analyzer import cluster as cluster_module
+
 from dftracer.analyzer import init_analyzer
 from dftracer.analyzer.traces import index as trace_index
 from dftracer.analyzer.cluster import AutoClient, AutoCluster
@@ -164,9 +164,9 @@ class _FakeCluster:
 
 
 def _fake_auto_client(monkeypatch, calls):
-    monkeypatch.setattr(cluster_module, "Client", _FakeClient)
+    monkeypatch.setattr("distributed.Client", _FakeClient)
     monkeypatch.setattr(AutoCluster, "build_cluster", lambda self: _FakeCluster())
-    monkeypatch.setattr(cluster_module, "register_auto_thread_plugin", lambda: calls.append("registered"))
+    monkeypatch.setattr("dftracer.utils.dask.register_auto_thread_plugin", lambda: calls.append("registered"))
     client = AutoClient(AutoCluster())
     client._impl.gather = lambda futures: futures
     return client
@@ -206,13 +206,13 @@ def test_none_cluster_ignores_the_ambient_client_for_the_index(
     tmp_path: pathlib.Path, trace_copy, monkeypatch
 ) -> None:
     seen = []
-    real = trace_index.build_index_distributed
+    real = trace_index.TraceIndex.ensure
 
     def spy(*args, **kwargs):
         seen.append(kwargs.get("client"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(trace_index, "build_index_distributed", spy)
+    monkeypatch.setattr(trace_index.TraceIndex, "ensure", spy)
     ambient = Client(LocalCluster(processes=False, n_workers=1, dashboard_address=None))
     try:
         dfa = init_analyzer(_overrides(tmp_path, trace_copy(TRACE_NAME), ["cluster=none"]))
