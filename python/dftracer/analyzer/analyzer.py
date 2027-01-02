@@ -151,7 +151,7 @@ class Analyzer(abc.ABC):
         self.profile_time_granularity = profile_time_granularity
         self.quantile_stats = quantile_stats
         self.preset = resolve_preset(preset)
-        self.layers = list(self.preset.layers)
+        self.layers = list(self.preset.measured_layers)
         # Facts pipeline (additive): off unless facts.enabled. When on, builds the
         # rule/metric pipeline that _analyze_hlm runs over the flat views.
         self.facts_config = self._build_facts_config(facts_config)
@@ -289,7 +289,7 @@ class Analyzer(abc.ABC):
             return
 
         self.preset = self.preset.model_copy(update={"layers": self._category_layers_from_cats(cats)})
-        self.layers = list(self.preset.layers)
+        self.layers = list(self.preset.measured_layers)
         self._build_fact_pipeline()  # was configured for the pre-discovery layer set
         logger.info("Built category layers", layers=self.layers)
 
@@ -827,7 +827,7 @@ class Analyzer(abc.ABC):
         return self.get_checkpoint_name(CHECKPOINT_RAW_STATS, view_types=view_types)
 
     def get_time_boundary_layer(self):
-        return next(iter(self.preset.layers))
+        return next(iter(self.preset.measured_layers))
 
     def get_total_event_count(self, traces: DataFrame) -> int:
         """Computes the total number of I/O events in the traces.
@@ -1068,7 +1068,7 @@ class Analyzer(abc.ABC):
                 main_views = {}
                 views = {}
                 view_keys = set()
-                for layer, preset_layer in self.preset.layers.items():
+                for layer, preset_layer in self.preset.measured_layers.items():
                     layer_condition = preset_layer.where
                     layer_hlm = None
                     if layer_main_views is not None and layer in layer_main_views:
@@ -1153,7 +1153,7 @@ class Analyzer(abc.ABC):
                     if view_key in checkpointed_flat_views:
                         continue
                     view_type = view_key[-1]
-                    top_layer = next(iter(self.preset.layers))
+                    top_layer = next(iter(self.preset.measured_layers))
                     time_proc_suffix = "time_sum" if self.is_view_process_based(view_key) else "time_proc_max"
                     # Row order depends on the engine and its partition count, and the
                     # last bits of the `_frac_total` sums follow it. A percentile rank
@@ -1162,7 +1162,7 @@ class Analyzer(abc.ABC):
                     with log_block("calculate_metric_boundary", view_key=view_key):
                         time_boundary = flat_views[view_key][f"{top_layer}_{time_proc_suffix}"].sum()
                         metric_boundaries.setdefault(view_type, {})
-                        for layer in self.preset.layers:
+                        for layer in self.preset.measured_layers:
                             metric_boundaries[view_type][f"{layer}_{time_proc_suffix}"] = time_boundary
                     with log_block("process_flat_view", view_key=view_key):
                         # Process flat views to compute metrics and scores
@@ -1392,9 +1392,9 @@ class Analyzer(abc.ABC):
                 flat_view,
                 is_view_process_based=is_view_process_based,
                 layers=self.layers,
-                layer_deps={name: layer.parent for name, layer in self.preset.layers.items()},
-                async_layers=[name for name, layer in self.preset.layers.items() if layer.is_async],
-                derived_metrics={name: layer.all_metrics for name, layer in self.preset.layers.items()},
+                layer_deps={name: layer.parent for name, layer in self.preset.measured_layers.items()},
+                async_layers=[name for name, layer in self.preset.measured_layers.items() if layer.is_async],
+                derived_metrics={name: layer.all_metrics for name, layer in self.preset.measured_layers.items()},
                 time_boundary_layer=self.get_time_boundary_layer(),
                 additional=self.preset.additional_metrics.get(view_type, {}),
                 time_interval=self.time_granularity,

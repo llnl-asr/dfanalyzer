@@ -15,7 +15,7 @@ def test_packaged_presets():
     assert preset_names() == ["ai", "auto", "dlio", "posix"]
     dlio, ai = resolve(extends="dlio"), resolve(extends="ai")
     assert (dlio.name, ai.name) == ("dlio", "ai")
-    assert set(ai.layers) - set(dlio.layers) == {"comm", "device"}
+    assert set(ai.measured_layers) - set(dlio.layers) == {"comm", "device"}
     for preset in (dlio, ai):
         assert next(iter(preset.layers)) == "app"
         assert [name for name, layer in preset.layers.items() if layer.has_sizes] == [
@@ -59,7 +59,7 @@ def test_a_file_can_extend_another_file(tmp_path):
     (tmp_path / "team.yaml").write_text("extends: posix\nlayers:\n  posix: {parent: null, is_async: true}\n")
     (tmp_path / "mine.yaml").write_text("extends: ./team.yaml\nlayers:\n  mpi: {where: 'cat == \"mpi\"'}\n")
     preset = resolve(extends=str(tmp_path / "mine.yaml"))
-    assert (preset.name, list(preset.layers)) == ("mine", ["posix", "mpi"])
+    assert (preset.name, list(preset.measured_layers)) == ("mine", ["posix", "mpi"])
     assert preset.layers["posix"].is_async and preset.layers["posix"].io
 
 
